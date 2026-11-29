@@ -73,9 +73,10 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         if: ${{ steps.creds.outputs.configured == 'true' }}
-        # Server secrets (SUPABASE_SERVICE_ROLE_KEY, provider keys, Paddle, ...)
-        # are managed out of band with `wrangler secret put`; see
-        # docs/deploy-cloudflare.md. They are never passed through this workflow.
+        # Server secrets live as Worker Secrets (never VITE_ vars). They can be
+        # set in the Cloudflare dashboard as type Secret, or stored as GitHub
+        # Actions secrets and synced by the next step. --keep-vars preserves any
+        # plain-text vars added in the dashboard instead of wiping them.
         # The public Supabase URL and publishable key are also needed at runtime
         # (server client and auth middleware read process.env), so pass them as
         # plain Worker vars alongside the build-time VITE_* copies.
@@ -93,4 +94,38 @@ jobs:
           bunx wrangler@4.164.0 deploy --config .output/server/wrangler.json \
             --var "SUPABASE_URL:$RUNTIME_SUPABASE_URL" \
             --var "SUPABASE_PUBLISHABLE_KEY:$RUNTIME_SUPABASE_PUBLISHABLE_KEY" \
-            --var "NEXORA_ENVIRONMENT:production"
+            --var "NEXORA_ENVIRONMENT:production" \
+            --keep-vars
+
+      - name: Sync server secrets from GitHub to the Worker
+        if: ${{ steps.creds.outputs.configured == 'true' }}
+        # Only secrets that are set (non-empty) in GitHub are sent; anything not
+        # set is left untouched on the Worker. Values are written to a private
+        # temp file for `wrangler secret bulk`, never echoed, and removed after.
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SYNC_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYNC_GOOGLE_AI_API_KEY: ${{ secrets.GOOGLE_AI_API_KEY }}
+          SYNC_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SYNC_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SYNC_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SYNC_PROVIDER_ALLOWED_ORIGINS: ${{ secrets.PROVIDER_ALLOWED_ORIGINS }}
+          SYNC_MCP_ALLOWED_ORIGINS: ${{ secrets.MCP_ALLOWED_ORIGINS }}
+          SYNC_SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          file="$(mktemp)"
+          trap 'rm -f "$file"' EXIT
+          jq -n 'env | to_entries
+            | map(select(.key | startswith("SYNC_")) | select(.value != ""))
+            | map({key: (.key | ltrimstr("SYNC_")), value})
+            | from_entries' > "$file"
+          names="$(jq -r 'keys | join(", ")' "$file")"
+          if [ -z "$names" ]; then
+            echo "No server secrets set in GitHub; Worker secrets left unchanged."
+            exit 0
+          fi
+          echo "Syncing Worker secrets: $names"
+          bunx wrangler@4.164.0 secret bulk "$file" --name nexora-guard
