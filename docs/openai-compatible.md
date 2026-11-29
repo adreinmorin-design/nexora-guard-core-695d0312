@@ -105,6 +105,7 @@ curl https://nexora-guard.adreinmorin.workers.dev/v1/models \
 | `max_tokens`, `max_completion_tokens`, `temperature`, `user` | Accepted and validated, but not forwarded: NEXORA controls generation (1,024 output-token cap). |
 | `n`                                                          | Only `1`.                                                                                       |
 | `tools`, `functions`, `tool_choice`, `function_call`         | Rejected with 400.                                                                              |
+| `response_format`, `logprobs`, `top_logprobs`                | Rejected with 400 `unsupported_parameter` (not silently ignored).                               |
 
 The body is limited to 32 KiB (413 beyond that), the same limit as
 `/api/agent`. Messages are flattened deterministically into the pipeline's
@@ -157,7 +158,10 @@ content is the governed (redacted) output.
 ## Status codes
 
 Errors use the OpenAI shape `{"error":{"message","type","code","param"}}`.
-Errors after admission also include the `nexora` object.
+Errors after admission also include the `nexora` object. A pre-execution denial
+(missing `model:invoke`, organization AI controls) returns `nexora.decision:
+"DENY_EXECUTION"` with `execution_id`, `intent_id` and `rule_id`, and the
+`x-nexora-execution-id` header, so it can be traced to the recorded denial.
 
 | Status | `error.type`            | `error.code`                                                                                     | Meaning                                                                                                                                                                                                |
 | ------ | ----------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

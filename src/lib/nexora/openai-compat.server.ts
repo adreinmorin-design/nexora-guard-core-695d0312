@@ -10,7 +10,12 @@
 import { z } from "zod";
 import { agentBearer } from "./agent-credentials";
 import { agentTaskInput, readLimitedJson, RequestBodyTooLargeError } from "./agent-input";
-import { authenticateAgent, listAgentModels, runAgentOperation } from "./agents.server";
+import {
+  authenticateAgent,
+  GovernedDenialError,
+  listAgentModels,
+  runAgentOperation,
+} from "./agents.server";
 import type { GatewayOutcome } from "./pipeline";
 
 const MAX_PROMPT_CHARS = 20000;
@@ -24,6 +29,8 @@ const message = z.object({
 });
 
 const UNSUPPORTED_FIELDS = ["tools", "tool_choice", "functions", "function_call"] as const;
+// Output-shaping options NEXORA cannot honour are rejected rather than silently ignored.
+const UNSUPPORTED_OUTPUT_FIELDS = ["response_format", "logprobs", "top_logprobs"] as const;
 
 export const chatCompletionBody = z
   .object({
@@ -217,6 +224,9 @@ export async function handleChatCompletions(request: Request): Promise<Response>
   for (const field of UNSUPPORTED_FIELDS)
     if ((body as Record<string, unknown>)[field] !== undefined)
       return invalid("Tool and function calling are not supported.", "tools_unsupported");
+  for (const field of UNSUPPORTED_OUTPUT_FIELDS)
+    if ((body as Record<string, unknown>)[field] != null)
+      return invalid(`${field} is not supported yet.`, "unsupported_parameter");
 
   const prompt = flattenMessages(body.messages);
   if (prompt.length > MAX_PROMPT_CHARS)
@@ -247,13 +257,33 @@ export async function handleChatCompletions(request: Request): Promise<Response>
   let outcome;
   try {
     outcome = await runAgentOperation(agent.org_id, agent.id, task.data);
-  } catch {
-    return error(403, {
-      message:
-        "Request stopped. Verify the agent's model:invoke capability, organization AI controls and server configuration. Do not retry automatically.",
-      type: "permission_error",
-      code: "permission_denied",
-    });
+  } catch (caught) {
+    const denial = caught instanceof GovernedDenialError ? caught.correlation : null;
+    return error(
+      403,
+      {
+        message:
+          "Request stopped. Verify the agent's model:invoke capability, organization AI controls and server configuration. Do not retry automatically.",
+        type: "permission_error",
+        code: "permission_denied",
+      },
+      {
+        nexora: {
+          request_id: null,
+          decision: "DENY_EXECUTION",
+          status: denial ? "denied" : "error",
+          policy: null,
+          redacted: false,
+          intent_id: denial?.intentId ?? null,
+          execution_id: denial?.executionId ?? null,
+          rule_id: denial?.ruleId ?? null,
+        },
+      },
+      {
+        "x-nexora-decision": "DENY_EXECUTION",
+        ...(denial ? { "x-nexora-execution-id": denial.executionId } : {}),
+      },
+    );
   }
   return mapOutcome(outcome as GatewayOutcome, body.model);
 }

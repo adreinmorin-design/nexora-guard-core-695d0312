@@ -229,6 +229,10 @@ const ENV = [
   "GOOGLE_AI_BASE_URL",
   "OPENAI_API_KEY",
   "OPEN_AI_PLATFORM_API_KEY",
+  // Inherited non-default base URLs would change provider readiness; isolate them.
+  "OPENAI_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "PROVIDER_ALLOWED_ORIGINS",
 ];
 
 async function withEnv(options, fn) {
@@ -359,12 +363,32 @@ test("chat.completions: agent without model:invoke gets 403 and the denial is re
     );
     assert.equal(denial?.p_decision, "DENY_EXECUTION");
     assert.equal(db.tables.governed_executions[0].workflow_outcome, "DENIED_BEFORE_EXECUTION");
+    // The refusal carries correlation to the recorded denial.
+    assert.equal(body.nexora.decision, "DENY_EXECUTION");
+    assert.equal(body.nexora.rule_id, "agent_model_capability");
+    assert.equal(body.nexora.execution_id, db.tables.governed_executions[0].id);
+    assert.equal(res.headers.get("x-nexora-execution-id"), db.tables.governed_executions[0].id);
+    assert.equal(res.headers.get("x-nexora-decision"), "DENY_EXECUTION");
     assert.equal(db.tables.requests, undefined);
   });
 });
 
 for (const [label, request, code, status = 400] of [
   ["stream:true", { body: chatBody(undefined, { stream: true }) }, "stream_unsupported"],
+  [
+    "response_format json_schema",
+    {
+      body: chatBody(undefined, {
+        response_format: { type: "json_schema", json_schema: { name: "x", schema: {} } },
+      }),
+    },
+    "unsupported_parameter",
+  ],
+  [
+    "response_format json_object",
+    { body: chatBody(undefined, { response_format: { type: "json_object" } }) },
+    "unsupported_parameter",
+  ],
   [
     "image content part",
     {

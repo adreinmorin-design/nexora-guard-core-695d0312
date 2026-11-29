@@ -22,6 +22,24 @@ import {
 
 const db: any = supabaseAdmin;
 
+/**
+ * Thrown after a governed denial has been recorded and the execution finalized,
+ * so callers can correlate the refusal with its recorded evidence. The message
+ * stays generic; the identifiers are not secrets.
+ */
+export class GovernedDenialError extends Error {
+  readonly correlation: { intentId: string; executionId: string; ruleId: string };
+
+  constructor(
+    message: string,
+    correlation: { intentId: string; executionId: string; ruleId: string },
+  ) {
+    super(message);
+    this.name = "GovernedDenialError";
+    this.correlation = correlation;
+  }
+}
+
 export async function activeAgent(orgId: string, agentId: string) {
   const agent = await checked(
     db
@@ -222,7 +240,11 @@ export async function executeAgentModel(
       workflowOutcome: "DENIED_BEFORE_EXECUTION",
       governanceOutcome: "DENY_EXECUTION",
     });
-    throw new Error("AI execution is disabled by organization controls.");
+    throw new GovernedDenialError("AI execution is disabled by organization controls.", {
+      intentId: intent.id,
+      executionId: governed.executionId,
+      ruleId: "org_ai_controls",
+    });
   }
 
   try {
@@ -253,7 +275,11 @@ export async function executeAgentModel(
       workflowOutcome: "DENIED_BEFORE_EXECUTION",
       governanceOutcome: "DENY_EXECUTION",
     });
-    throw new Error("Agent lacks model invocation authority.");
+    throw new GovernedDenialError("Agent lacks model invocation authority.", {
+      intentId: intent.id,
+      executionId: governed.executionId,
+      ruleId: "agent_model_capability",
+    });
   }
 
   await writeExecutionEvent({
