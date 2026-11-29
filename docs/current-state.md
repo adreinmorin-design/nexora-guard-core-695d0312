@@ -293,3 +293,12 @@ schema changes, subscription overrides or backend cutover were performed.
     audit, then the provider call, then the request row, then settle.
   - **BLOCK:** request `a26f4f05…` was a card number blocked by Restricted Data Protection v1. It
     made no reservation, wrote no dispatch audit and never called the provider.
+- Governance record export (2026-11-29): administrators (`platform_admin`, `org_admin`,
+  `governance_admin`, `security_admin`) can download requests, findings, audit, governance
+  hash-chain, governed-execution and execution-event records as CSV or NDJSON. The Export
+  button is on Audit Log, Requests, Findings and Execution Control. Agents with the new
+  `audit:export` capability can use `GET /api/export`. Limits: 31 days and 50,000 rows per
+  export, explicit columns, CSV formula neutralisation, and one `audit.export` event per
+  export. See `docs/audit-export.md`. Unit tests 48/48 and a PGlite test pass. Migration
+  `20261129000100_audit_export_capability.sql` is not applied live. **IMPLEMENTED**, not
+  deployed; **NOT_VERIFIED**.

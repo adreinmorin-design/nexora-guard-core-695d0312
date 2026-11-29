@@ -1066,3 +1066,148 @@ test("approvals.decision_token is withheld from authenticated; other columns and
     await db.close();
   }
 });
+
+test("audit:export capability: start accepts it, consent requires an export role, export columns are readable and tenant-scoped", async () => {
+  const db = await migratedDb();
+  try {
+    // Idempotent: replaying the capability migration changes nothing.
+    await db.exec(
+      await readFile("supabase/migrations/20261129000100_audit_export_capability.sql", "utf8"),
+    );
+    const anyone = (
+      await db.query(`SELECT
+        has_function_privilege('anon','public.nexora_consent_connection(text,uuid,uuid,boolean,text[])','EXECUTE') AS anon_consent,
+        has_function_privilege('authenticated','public.nexora_consent_connection(text,uuid,uuid,boolean,text[])','EXECUTE') AS auth_consent,
+        has_function_privilege('authenticated','public.nexora_start_connection(text,text,text,text[])','EXECUTE') AS auth_start,
+        has_function_privilege('service_role','public.nexora_consent_connection(text,uuid,uuid,boolean,text[])','EXECUTE') AS service_consent`)
+    ).rows[0];
+    assert.deepEqual(
+      { ...anyone },
+      { anon_consent: false, auth_consent: false, auth_start: false, service_consent: true },
+    );
+
+    const admin = "00000000-0000-4000-8000-000000000461";
+    const viewer = "00000000-0000-4000-8000-000000000462";
+    const agentAdmin = "00000000-0000-4000-8000-000000000463";
+    const stranger = "00000000-0000-4000-8000-000000000464";
+    const org = "00000000-0000-4000-8000-000000000465";
+    const otherOrg = "00000000-0000-4000-8000-000000000466";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3),($4)", [
+      admin,
+      viewer,
+      agentAdmin,
+      stranger,
+    ]);
+    await db.query(
+      "INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'e','e',$3),($2,'f','f',$4)",
+      [org, otherOrg, admin, stranger],
+    );
+    await db.query(
+      `INSERT INTO org_members(org_id,user_id,role) VALUES
+        ($1,$2,'governance_admin'),($1,$3,'viewer'),($1,$4,'agent_admin'),($5,$6,'org_admin')`,
+      [org, admin, viewer, agentAdmin, otherOrg, stranger],
+    );
+    await db.query(
+      "UPDATE billing_subscriptions SET plan_key='team',status='active',trial_ends_at=NULL WHERE org_id IN ($1,$2)",
+      [org, otherOrg],
+    );
+
+    // Unknown scopes are still refused; six scopes (all known) are accepted.
+    await assert.rejects(
+      db.query("SELECT nexora_start_connection($1,'AAAAAAAAA1','x',ARRAY['audit:write']::text[])", [
+        "1".repeat(64),
+      ]),
+      /Invalid connection/,
+    );
+    const start = (hash, code, scopes) =>
+      db.query(`SELECT nexora_start_connection($1,$2,'Exporter',$3::text[])`, [hash, code, scopes]);
+    await start("2".repeat(64), "AAAAAAAAA2", [
+      "requests:read",
+      "findings:read",
+      "policies:read",
+      "model:invoke",
+      "findings:resolve",
+      "audit:export",
+    ]);
+    await start("3".repeat(64), "AAAAAAAAA3", ["audit:export"]);
+    await start("4".repeat(64), "AAAAAAAAA4", ["audit:export"]);
+
+    const consent = (code, actor) =>
+      db.query(
+        "SELECT nexora_consent_connection($1,$2,$3,true,ARRAY['audit:export']::text[]) AS id",
+        [code, org, actor],
+      );
+    // Roles outside the export set cannot grant it, including agent_admin.
+    await assert.rejects(consent("AAAAAAAAA3", viewer), /Role cannot grant record export/);
+    await assert.rejects(consent("AAAAAAAAA3", agentAdmin), /Role cannot grant record export/);
+    // A member of another org cannot grant into this org.
+    await assert.rejects(consent("AAAAAAAAA3", stranger), /Forbidden/);
+    const granted = (await consent("AAAAAAAAA4", admin)).rows[0].id;
+    const caps = await db.query(
+      "SELECT org_id,capability FROM agent_capabilities WHERE agent_id=$1",
+      [granted],
+    );
+    assert.deepEqual(caps.rows, [{ org_id: org, capability: "audit:export" }]);
+    // Existing rules are unchanged: a viewer still cannot grant model execution.
+    await assert.rejects(
+      db.query(
+        "SELECT nexora_consent_connection('AAAAAAAAA2',$1,$2,true,ARRAY['model:invoke']::text[])",
+        [org, viewer],
+      ),
+      /Role cannot grant model execution/,
+    );
+
+    // Every exported column exists and is readable by authenticated, every
+    // table column is either exported or deliberately excluded, and rows stay
+    // tenant-scoped under RLS.
+    const source = await readFile("src/lib/nexora/audit-export.server.ts", "utf8");
+    const block = source.slice(source.indexOf("export const EXPORT_DATASETS"));
+    const datasets = {};
+    for (const m of block.matchAll(/table: "([a-z_]+)"[\s\S]*?columns: \[([\s\S]*?)\]/g))
+      datasets[m[1]] = [...m[2].matchAll(/"([a-z_]+)"/g)].map((c) => c[1]);
+    assert.deepEqual(Object.keys(datasets).sort(), [
+      "audit_events",
+      "execution_events",
+      "governance_audit_events",
+      "governed_executions",
+      "requests",
+      "security_findings",
+    ]);
+    const excluded = { requests: ["prompt_preview", "response_preview"] };
+    for (const [table, columns] of Object.entries(datasets)) {
+      const tableColumns = (
+        await db.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1",
+          [table],
+        )
+      ).rows.map((r) => r.column_name);
+      assert.deepEqual(
+        [...columns].sort(),
+        tableColumns.filter((c) => !(excluded[table] ?? []).includes(c)).sort(),
+        `${table}: export columns = table columns minus deliberate exclusions`,
+      );
+    }
+    await db.query(
+      "INSERT INTO audit_events(org_id,action,resource) VALUES($1,'a','r'),($2,'b','r')",
+      [org, otherOrg],
+    );
+    await asAuthenticated(db, admin, async () => {
+      for (const [table, columns] of Object.entries(datasets)) {
+        const rows = (await db.query(`SELECT ${columns.join(",")} FROM ${table}`)).rows;
+        assert.ok(
+          rows.every((r) => r.org_id === org),
+          `${table} rows are scoped to the caller's org`,
+        );
+      }
+      const audit = (await db.query(`SELECT ${datasets.audit_events.join(",")} FROM audit_events`))
+        .rows;
+      assert.ok(audit.some((r) => r.action === "a"));
+      assert.equal(
+        audit.some((r) => r.action === "b"),
+        false,
+      );
+    });
+  } finally {
+    await db.close();
+  }
+});

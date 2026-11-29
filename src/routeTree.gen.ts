@@ -24,6 +24,7 @@ import { Route as AuthenticatedEmailRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedExecutionControlRouteImport } from './routes/_authenticated/execution-control'
 import { Route as AuthenticatedOverviewRouteImport } from './routes/_authenticated/overview'
 import { Route as ApiAgentRouteImport } from './routes/api.agent'
+import { Route as ApiExportRouteImport } from './routes/api.export'
 import { Route as ApiMcpRouteImport } from './routes/api.mcp'
 import { Route as V1ModelsRouteImport } from './routes/v1.models'
 import { Route as AuthenticatedAdminAiControlRouteImport } from './routes/_authenticated/admin.ai-control'
@@ -120,6 +121,11 @@ const AuthenticatedOverviewRoute = AuthenticatedOverviewRouteImport.update({
 const ApiAgentRoute = ApiAgentRouteImport.update({
   id: '/api/agent',
   path: '/api/agent',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiExportRoute = ApiExportRouteImport.update({
+  id: '/api/export',
+  path: '/api/export',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiMcpRoute = ApiMcpRouteImport.update({
@@ -249,6 +255,7 @@ export interface FileRoutesByFullPath {
   '/execution-control': typeof AuthenticatedExecutionControlRoute
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
+  '/api/export': typeof ApiExportRoute
   '/api/mcp': typeof ApiMcpRoute
   '/v1/models': typeof V1ModelsRoute
   '/admin/ai-control': typeof AuthenticatedAdminAiControlRoute
@@ -285,6 +292,7 @@ export interface FileRoutesByTo {
   '/execution-control': typeof AuthenticatedExecutionControlRoute
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
+  '/api/export': typeof ApiExportRoute
   '/api/mcp': typeof ApiMcpRoute
   '/v1/models': typeof V1ModelsRoute
   '/admin/ai-control': typeof AuthenticatedAdminAiControlRoute
@@ -323,6 +331,7 @@ export interface FileRoutesById {
   '/_authenticated/execution-control': typeof AuthenticatedExecutionControlRoute
   '/_authenticated/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
+  '/api/export': typeof ApiExportRoute
   '/api/mcp': typeof ApiMcpRoute
   '/v1/models': typeof V1ModelsRoute
   '/_authenticated/admin/ai-control': typeof AuthenticatedAdminAiControlRoute
@@ -361,6 +370,7 @@ export interface FileRouteTypes {
     | '/execution-control'
     | '/overview'
     | '/api/agent'
+    | '/api/export'
     | '/api/mcp'
     | '/v1/models'
     | '/admin/ai-control'
@@ -397,6 +407,7 @@ export interface FileRouteTypes {
     | '/execution-control'
     | '/overview'
     | '/api/agent'
+    | '/api/export'
     | '/api/mcp'
     | '/v1/models'
     | '/admin/ai-control'
@@ -434,6 +445,7 @@ export interface FileRouteTypes {
     | '/_authenticated/execution-control'
     | '/_authenticated/overview'
     | '/api/agent'
+    | '/api/export'
     | '/api/mcp'
     | '/v1/models'
     | '/_authenticated/admin/ai-control'
@@ -465,6 +477,7 @@ export interface RootRouteChildren {
   RefundRoute: typeof RefundRoute
   TermsRoute: typeof TermsRoute
   ApiAgentRoute: typeof ApiAgentRouteWithChildren
+  ApiExportRoute: typeof ApiExportRoute
   ApiMcpRoute: typeof ApiMcpRoute
   V1ModelsRoute: typeof V1ModelsRoute
   ApiPaddleWebhookRoute: typeof ApiPaddleWebhookRoute
@@ -576,6 +589,13 @@ declare module '@tanstack/react-router' {
       path: '/api/agent'
       fullPath: '/api/agent'
       preLoaderRoute: typeof ApiAgentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/export': {
+      id: '/api/export'
+      path: '/api/export'
+      fullPath: '/api/export'
+      preLoaderRoute: typeof ApiExportRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/mcp': {
@@ -795,6 +815,7 @@ const rootRouteChildren: RootRouteChildren = {
   RefundRoute: RefundRoute,
   TermsRoute: TermsRoute,
   ApiAgentRoute: ApiAgentRouteWithChildren,
+  ApiExportRoute: ApiExportRoute,
   ApiMcpRoute: ApiMcpRoute,
   V1ModelsRoute: V1ModelsRoute,
   ApiPaddleWebhookRoute: ApiPaddleWebhookRoute,

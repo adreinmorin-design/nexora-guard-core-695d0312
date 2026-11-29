@@ -74,7 +74,7 @@ export async function requireCapability(orgId: string, agentId: string, capabili
       .limit(1),
   );
   if (!rows.length) throw new Error("Agent lacks the required capability.");
-  if (["model:invoke", "findings:resolve"].includes(capability)) {
+  if (["model:invoke", "findings:resolve", "audit:export"].includes(capability)) {
     const agent = await activeAgent(orgId, agentId);
     const roles = await checked(
       db.from("org_members").select("role").eq("org_id", orgId).eq("user_id", agent.owner_id),
@@ -82,14 +82,16 @@ export async function requireCapability(orgId: string, agentId: string, capabili
     const allowed =
       capability === "findings:resolve"
         ? ["platform_admin", "org_admin", "security_admin"]
-        : [
-            "platform_admin",
-            "org_admin",
-            "security_admin",
-            "governance_admin",
-            "agent_admin",
-            "developer",
-          ];
+        : capability === "audit:export"
+          ? ["platform_admin", "org_admin", "governance_admin", "security_admin"]
+          : [
+              "platform_admin",
+              "org_admin",
+              "security_admin",
+              "governance_admin",
+              "agent_admin",
+              "developer",
+            ];
     if (!roles.some((r: any) => allowed.includes(r.role)))
       throw new Error("Agent owner no longer has permission for this action.");
   }

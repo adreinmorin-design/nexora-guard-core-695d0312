@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { listRequests } from "@/lib/nexora.functions";
 import { DataTable, PageHeader, Tag } from "@/components/nexora/primitives";
+import { ExportRecords } from "@/components/nexora/ExportRecords";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -47,15 +48,18 @@ function Requests() {
         title="Requests"
         subtitle="Request records are append-only and scoped to your organization."
         actions={
-          <select
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
-          >
-            {["ALL", "ALLOW", "LOG", "REDACT", "REQUIRE_APPROVAL", "BLOCK"].map((d) => (
-              <option key={d}>{d}</option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2">
+            <select
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
+            >
+              {["ALL", "ALLOW", "LOG", "REDACT", "REQUIRE_APPROVAL", "BLOCK"].map((d) => (
+                <option key={d}>{d}</option>
+              ))}
+            </select>
+            <ExportRecords defaultDataset="requests" />
+          </div>
         }
       />
 
