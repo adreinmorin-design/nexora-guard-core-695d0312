@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { checked, makeStore } from "./gateway.server";
 import { runGovernedRequest } from "./pipeline";
-import { executeProviderRequest } from "../ai-gateway.server";
+import { executeProviderRequest, providerReadiness } from "../ai-gateway.server";
 import { agentBearer, hashCredential } from "./agent-credentials";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
@@ -21,6 +21,24 @@ import {
 } from "./governance-types";
 
 const db: any = supabaseAdmin;
+
+/**
+ * Thrown after a governed denial has been recorded and the execution finalized,
+ * so callers can correlate the refusal with its recorded evidence. The message
+ * stays generic; the identifiers are not secrets.
+ */
+export class GovernedDenialError extends Error {
+  readonly correlation: { intentId: string; executionId: string; ruleId: string };
+
+  constructor(
+    message: string,
+    correlation: { intentId: string; executionId: string; ruleId: string },
+  ) {
+    super(message);
+    this.name = "GovernedDenialError";
+    this.correlation = correlation;
+  }
+}
 
 export async function activeAgent(orgId: string, agentId: string) {
   const agent = await checked(
@@ -222,7 +240,11 @@ export async function executeAgentModel(
       workflowOutcome: "DENIED_BEFORE_EXECUTION",
       governanceOutcome: "DENY_EXECUTION",
     });
-    throw new Error("AI execution is disabled by organization controls.");
+    throw new GovernedDenialError("AI execution is disabled by organization controls.", {
+      intentId: intent.id,
+      executionId: governed.executionId,
+      ruleId: "org_ai_controls",
+    });
   }
 
   try {
@@ -253,7 +275,11 @@ export async function executeAgentModel(
       workflowOutcome: "DENIED_BEFORE_EXECUTION",
       governanceOutcome: "DENY_EXECUTION",
     });
-    throw new Error("Agent lacks model invocation authority.");
+    throw new GovernedDenialError("Agent lacks model invocation authority.", {
+      intentId: intent.id,
+      executionId: governed.executionId,
+      ruleId: "agent_model_capability",
+    });
   }
 
   await writeExecutionEvent({
@@ -463,4 +489,44 @@ export async function runAgentOperation(
     }),
   );
   return { status: "completed", reason: "Read completed.", output: JSON.stringify(rows) };
+}
+
+/**
+ * Models an agent may target: active models of the agent's own organization
+ * whose provider is active and has a server-configured credential. The
+ * organization always comes from the authenticated credential.
+ */
+export async function listAgentModels(orgId: string, agentId: string) {
+  await activeAgent(orgId, agentId);
+  const [models, providers] = await Promise.all([
+    checked(
+      db
+        .from("models")
+        .select("model_key,provider_id,status,created_at")
+        .eq("org_id", orgId)
+        .eq("status", "active"),
+    ),
+    checked(
+      db
+        .from("providers")
+        .select("id,vendor,status,org_id")
+        .eq("org_id", orgId)
+        .eq("status", "active"),
+    ),
+  ]);
+  const byId = new Map<string, any>(
+    providers.filter((p: any) => p.org_id === orgId).map((p: any) => [p.id, p]),
+  );
+  return (models as any[]).flatMap((m) => {
+    const provider = byId.get(m.provider_id);
+    if (!provider || m.status !== "active" || providerReadiness(provider.vendor) !== "CONFIGURED")
+      return [];
+    return [
+      {
+        modelKey: String(m.model_key),
+        vendor: String(provider.vendor),
+        createdAt: m.created_at ?? null,
+      },
+    ];
+  });
 }

@@ -24,6 +24,9 @@ sent to a model provider or remote tool.
 - Single-use, separation-of-duties human approvals.
 - Explicit agent consent, scoped credentials, revocation and usage/cost totals.
 - Native agent HTTP and MCP endpoints plus governed remote MCP invocation.
+- OpenAI-compatible `/v1/chat/completions` and `/v1/models` for existing OpenAI
+  SDK apps, governed by the same pipeline. See
+  [`docs/openai-compatible.md`](docs/openai-compatible.md).
 - Security fixtures, findings, request history, cost and audit views.
 - Solo, Team and Enterprise plan records with server-enforced resource limits.
 
@@ -136,6 +139,8 @@ bun run test:security
 bun run test:hardening
 bun run test:agents
 bun run test:governance
+bun run test:routes
+bun run test:openai
 bun run test:providers
 bun run test:paddle
 bun run test:billing

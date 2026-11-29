@@ -127,6 +127,8 @@ export type GatewayOutcome = {
   providerRequestId?: string | null;
   providerResponseId?: string | null;
   replayed?: boolean;
+  /** Set when budget, quota or subscription admission (not content policy) stopped the request. */
+  deniedBy?: "budget";
 };
 
 const ORDER: GovAction[] = ["ALLOW", "LOG", "REDACT", "REQUIRE_APPROVAL", "BLOCK"];
@@ -218,7 +220,11 @@ export async function runGovernedRequest(params: {
     }
   }
 
-  const failClosed = async (reason: string, risk: "high" | "medium" = "medium") => {
+  const failClosed = async (
+    reason: string,
+    risk: "high" | "medium" = "medium",
+    deniedBy?: "budget",
+  ) => {
     const req = await persist({
       model: modelKey,
       provider: null,
@@ -248,6 +254,7 @@ export async function runGovernedRequest(params: {
       approvalId: null,
       requestId: req?.id ?? null,
       usage: emptyUsage(),
+      ...(deniedBy ? { deniedBy } : {}),
     };
   };
 
@@ -345,7 +352,11 @@ export async function runGovernedRequest(params: {
         maxRequestCostUsd: params.maxRequestCostUsd,
       },
     });
-    return failClosed("Estimated request cost exceeds the administrator per-request ceiling.");
+    return failClosed(
+      "Estimated request cost exceeds the administrator per-request ceiling.",
+      "medium",
+      "budget",
+    );
   }
 
   // 4. Versioned, tenant-scoped policy evaluation.
@@ -373,6 +384,7 @@ export async function runGovernedRequest(params: {
   let finalAction = decision.action;
   let finalReason = decision.reason;
   let budgetGate: { action: GovAction; reason: string } | null = null;
+  let budgetGoverns = false;
   for (const b of await store.listBudgets(principal.orgId)) {
     // Authoritative, period-aware admission happens atomically in reserve().
     if (b.period !== "monthly") continue;
@@ -385,6 +397,7 @@ export async function runGovernedRequest(params: {
       if (ORDER.indexOf(action) > ORDER.indexOf(finalAction)) {
         finalAction = action;
         finalReason = reason;
+        budgetGoverns = true;
       }
     }
   }
@@ -482,7 +495,7 @@ export async function runGovernedRequest(params: {
   let reserved = false;
   if (["ALLOW", "LOG", "REDACT"].includes(finalAction)) {
     const admission = await store.reserve(principal.orgId, idempotencyKey, estimatedCost);
-    if (!admission.admitted) return failClosed(admission.reason);
+    if (!admission.admitted) return failClosed(admission.reason, "medium", "budget");
     reserved = true;
     // An audit outage must prevent dispatch, not just hide it after the fact.
     await audit({
@@ -795,5 +808,6 @@ export async function runGovernedRequest(params: {
     providerRequestId,
     providerResponseId,
     usage: { inputTokens, outputTokens, costUsd, latency },
+    ...(budgetGoverns && status === "blocked" ? { deniedBy: "budget" as const } : {}),
   };
 }

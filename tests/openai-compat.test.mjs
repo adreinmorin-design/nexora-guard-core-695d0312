@@ -1,0 +1,784 @@
+// OpenAI-compatible endpoint tests (/v1/chat/completions, /v1/models).
+//
+// The route handlers run as-is through the same governed path as /api/agent.
+// Only the Supabase admin client (in-memory fake, via tests/module-stubs.mjs)
+// and global fetch (counting provider spy) are replaced, so every admission,
+// governance, reservation, settlement and audit write is observed.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { installModuleStubs } from "./module-stubs.mjs";
+
+await installModuleStubs();
+test.after(() => {
+  delete globalThis.__nexoraTestSupabaseAdmin;
+});
+
+const { Route: ChatRoute } = await import("../src/routes/v1.chat.completions.ts");
+const { Route: ModelsRoute } = await import("../src/routes/v1.models.ts");
+const { Route: AgentRoute } = await import("../src/routes/api.agent.ts");
+const { hashCredential } = await import("../src/lib/nexora/agent-credentials.ts");
+
+const ORG = "00000000-0000-4000-8000-0000000000a1";
+const OTHER_ORG = "00000000-0000-4000-8000-0000000000b1";
+const OWNER = "00000000-0000-4000-8000-0000000000a2";
+const AGENT = "00000000-0000-4000-8000-0000000000a3";
+const GOOGLE = "00000000-0000-4000-8000-0000000000a4";
+const OPENAI = "00000000-0000-4000-8000-0000000000a5";
+const SUSPENDED = "00000000-0000-4000-8000-0000000000a6";
+const OTHER_GOOGLE = "00000000-0000-4000-8000-0000000000b4";
+const REAL_TOKEN = "nxr_" + "c".repeat(64);
+const FORGED_TOKEN = "nxr_" + "d".repeat(64);
+const MODEL = "google/gemini-flash-lite-latest";
+const CARD = "4111 1111 1111 1111";
+
+function fakeDb(tables) {
+  const rpcCalls = [];
+  const writes = [];
+  return {
+    tables,
+    rpcCalls,
+    writes,
+    from(name) {
+      const state = { op: "select", filters: [], mode: "many", payload: null };
+      const rows = () => (tables[name] ?? []).filter((r) => state.filters.every((f) => f(r)));
+      const finish = (data) => {
+        if (state.mode === "single")
+          return data.length === 1
+            ? { data: data[0], error: null }
+            : { data: null, error: { message: "single row expected" } };
+        if (state.mode === "maybe")
+          return data.length > 1
+            ? { data: null, error: { message: "multiple rows" } }
+            : { data: data[0] ?? null, error: null };
+        return { data, error: null };
+      };
+      const run = () => {
+        if (state.op !== "select") {
+          writes.push({ table: name, op: state.op, payload: state.payload });
+          if (state.op === "insert") {
+            const inserted = [state.payload].flat().map((r) => ({
+              id: crypto.randomUUID(),
+              created_at: new Date().toISOString(),
+              ...r,
+            }));
+            (tables[name] ??= []).push(...inserted);
+            return finish(inserted);
+          }
+          const matched = rows();
+          for (const r of matched) Object.assign(r, state.payload);
+          return finish(matched);
+        }
+        return finish(rows());
+      };
+      const builder = {
+        select: () => builder,
+        insert: (p) => ((state.op = "insert"), (state.payload = p), builder),
+        update: (p) => ((state.op = "update"), (state.payload = p), builder),
+        eq: (c, v) => (state.filters.push((r) => r[c] === v), builder),
+        in: (c, vs) => (state.filters.push((r) => vs.includes(r[c])), builder),
+        is: (c, v) => (state.filters.push((r) => (r[c] ?? null) === v), builder),
+        order: () => builder,
+        limit: () => builder,
+        single: () => ((state.mode = "single"), builder),
+        maybeSingle: () => ((state.mode = "maybe"), builder),
+        then: (resolve, reject) => Promise.resolve().then(run).then(resolve, reject),
+      };
+      return builder;
+    },
+    async rpc(fn, args) {
+      rpcCalls.push({ fn, args });
+      if (fn === "nexora_claim_agent") {
+        const agent = (tables.agents ?? []).find(
+          (a) => a.id === args.p_agent && a.token_hash === args.p_hash && a.status === "active",
+        );
+        if (!agent) return { data: null, error: { message: "Invalid agent credential" } };
+        // agent_calls PRIMARY KEY (org_id, idempotency_key): replays are rejected.
+        const calls = (tables.agent_calls ??= []);
+        if (calls.some((c) => c.org_id === agent.org_id && c.idempotency_key === args.p_key))
+          return { data: null, error: { message: "duplicate key" } };
+        calls.push({ org_id: agent.org_id, agent_id: agent.id, idempotency_key: args.p_key });
+        return {
+          data: { id: agent.id, org_id: agent.org_id, owner_id: agent.owner_id },
+          error: null,
+        };
+      }
+      if (fn === "nexora_append_governance_event") {
+        const events = (tables.governance_events ??= []);
+        events.push(args);
+        return { data: events.length, error: null };
+      }
+      if (fn === "nexora_record_execution_risk")
+        return {
+          data: {
+            terminated: false,
+            intentQuarantined: false,
+            executionRiskScore: 0,
+            intentRiskScore: 0,
+            executionViolationCount: 0,
+            intentViolationCount: 0,
+            thresholdId: null,
+          },
+          error: null,
+        };
+      if (fn === "nexora_monthly_spend") return { data: 0, error: null };
+      if (fn === "nexora_reserve")
+        return { data: { admitted: true, reason: "Reserved" }, error: null };
+      if (fn === "nexora_settle") return { data: null, error: null };
+      if (fn === "nexora_agent_usage") return { data: [], error: null };
+      return { data: null, error: { message: "unexpected rpc " + fn } };
+    },
+  };
+}
+
+const policy = (id, priority, action, conditions) => ({
+  id,
+  org_id: ORG,
+  name: `policy-${id}`,
+  description: null,
+  priority,
+  action,
+  version: 3,
+  status: "active",
+  scope: "org",
+  conditions,
+});
+
+async function seed({ capabilities = ["model:invoke"] } = {}) {
+  return {
+    agents: [
+      {
+        id: AGENT,
+        org_id: ORG,
+        owner_id: OWNER,
+        name: "agent",
+        status: "active",
+        credential_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        token_hash: await hashCredential(REAL_TOKEN),
+      },
+    ],
+    org_members: [{ id: "m1", org_id: ORG, user_id: OWNER, role: "developer" }],
+    org_ai_controls: [],
+    billing_subscriptions: [{ org_id: ORG, plan_key: "team", status: "active" }],
+    agent_capabilities: capabilities.map((capability, i) => ({
+      id: `c${i}`,
+      org_id: ORG,
+      agent_id: AGENT,
+      capability,
+    })),
+    providers: [
+      { id: GOOGLE, org_id: ORG, vendor: "google", status: "active" },
+      { id: OPENAI, org_id: ORG, vendor: "openai", status: "active" },
+      { id: SUSPENDED, org_id: ORG, vendor: "google", status: "suspended" },
+      { id: OTHER_GOOGLE, org_id: OTHER_ORG, vendor: "google", status: "active" },
+    ],
+    models: [
+      {
+        id: "mod-1",
+        org_id: ORG,
+        provider_id: GOOGLE,
+        model_key: MODEL,
+        display_name: "Gemini Flash Lite",
+        classification: "standard",
+        status: "active",
+        input_cost_per_1k: 0.0001,
+        output_cost_per_1k: 0.0004,
+        created_at: "2026-11-01T00:00:00Z",
+      },
+      {
+        id: "mod-2",
+        org_id: ORG,
+        provider_id: GOOGLE,
+        model_key: "google/gemini-draft",
+        status: "draft",
+      },
+      {
+        id: "mod-3",
+        org_id: ORG,
+        provider_id: OPENAI,
+        model_key: "openai/gpt-4.1-mini",
+        status: "active",
+      },
+      {
+        id: "mod-4",
+        org_id: ORG,
+        provider_id: SUSPENDED,
+        model_key: "google/suspended-provider",
+        status: "active",
+      },
+      {
+        id: "mod-5",
+        org_id: OTHER_ORG,
+        provider_id: OTHER_GOOGLE,
+        model_key: "google/other-org-model",
+        status: "active",
+      },
+    ],
+    policies: [
+      policy("p-block-card", 10, "BLOCK", [
+        { field: "detection_category", op: "in", value: ["credit_card"] },
+      ]),
+      policy("p-allow", 100, "ALLOW", []),
+    ],
+    budgets: [],
+  };
+}
+
+const ENV = [
+  "GOOGLE_AI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_AI_BASE_URL",
+  "OPENAI_API_KEY",
+  "OPEN_AI_PLATFORM_API_KEY",
+  // Inherited non-default base URLs would change provider readiness; isolate them.
+  "OPENAI_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "PROVIDER_ALLOWED_ORIGINS",
+];
+
+async function withEnv(options, fn) {
+  const db = fakeDb(await seed(options));
+  globalThis.__nexoraTestSupabaseAdmin = db;
+  const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+  for (const k of ENV) delete process.env[k];
+  process.env.GOOGLE_AI_API_KEY = "synthetic-google-test-key";
+  const fetchCalls = [];
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), init });
+    return Response.json(
+      {
+        responseId: "resp-test-1",
+        candidates: [{ content: { parts: [{ text: "Hello from the governed model." }] } }],
+        usageMetadata: { promptTokenCount: 42, candidatesTokenCount: 7 },
+      },
+      { headers: { "x-request-id": "upstream-req-1" } },
+    );
+  };
+  try {
+    await fn({ db, fetchCalls });
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const k of ENV)
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+  }
+}
+
+const CHAT = ChatRoute.options.server.handlers.POST;
+const MODELS = ModelsRoute.options.server.handlers.GET;
+const AGENT_POST = AgentRoute.options.server.handlers.POST;
+
+const chatBody = (messages = [{ role: "user", content: "Say hello." }], extra = {}) => ({
+  model: MODEL,
+  messages,
+  ...extra,
+});
+
+async function postChat({
+  authorization = `Bearer ${REAL_TOKEN}`,
+  body = chatBody(),
+  raw,
+  headers = {},
+} = {}) {
+  const h = { "content-type": "application/json", ...headers };
+  if (authorization !== null) h.authorization = authorization;
+  const res = await CHAT({
+    request: new Request("https://app.example/v1/chat/completions", {
+      method: "POST",
+      headers: h,
+      body: raw ?? JSON.stringify(body),
+    }),
+  });
+  return { res, body: await res.json() };
+}
+
+async function getModels(authorization = `Bearer ${REAL_TOKEN}`) {
+  const headers = {};
+  if (authorization !== null) headers.authorization = authorization;
+  const res = await MODELS({
+    request: new Request("https://app.example/v1/models", { headers }),
+  });
+  return { res, body: await res.json() };
+}
+
+function assertOpenAiError(body, type) {
+  assert.equal(typeof body.error?.message, "string");
+  assert.equal(body.error.type, type);
+  assert.ok("code" in body.error);
+  assert.doesNotMatch(JSON.stringify(body), /stack|node_modules|supabase|token_hash|synthetic/i);
+}
+
+function assertNothingAdmitted(db, fetchCalls) {
+  assert.equal(fetchCalls.length, 0, "provider fetch must not be invoked");
+  assert.equal(db.rpcCalls.length, 0, "no claim, reservation or governance rpc");
+  assert.equal(db.writes.length, 0, "no rows written");
+}
+
+// ---------------------------------------------------------------------------
+// Authentication and input rejection: zero provider fetches
+// ---------------------------------------------------------------------------
+
+for (const [label, authorization] of [
+  ["missing", null],
+  ["non-agent bearer", "Bearer sk-not-a-nexora-key"],
+  ["malformed nxr_ token", "Bearer nxr_short"],
+  ["lowercase scheme", `bearer ${REAL_TOKEN}`],
+]) {
+  test(`chat.completions: ${label} credential returns 401 OpenAI error, no admission`, async () => {
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      const { res, body } = await postChat({ authorization });
+      assert.equal(res.status, 401);
+      assertOpenAiError(body, "invalid_request_error");
+      assert.equal(body.error.code, "invalid_api_key");
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assertNothingAdmitted(db, fetchCalls);
+    });
+  });
+}
+
+test("chat.completions: forged well-formed credential returns 403, never claimed", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const { res, body } = await postChat({ authorization: `Bearer ${FORGED_TOKEN}` });
+    assert.equal(res.status, 403);
+    assertOpenAiError(body, "permission_error");
+    assert.equal(body.error.code, "admission_denied");
+    assertNothingAdmitted(db, fetchCalls);
+  });
+});
+
+test("chat.completions: agent without model:invoke gets 403 and the denial is recorded", async () => {
+  await withEnv({ capabilities: ["requests:read"] }, async ({ db, fetchCalls }) => {
+    const { res, body } = await postChat();
+    assert.equal(res.status, 403);
+    assertOpenAiError(body, "permission_error");
+    assert.equal(body.error.code, "permission_denied");
+    assert.equal(fetchCalls.length, 0, "provider fetch must not be invoked");
+    assert.equal(
+      db.rpcCalls.some((c) => c.fn === "nexora_reserve"),
+      false,
+    );
+    // Same evidence the /api/agent path records for this denial.
+    const denial = db.tables.governance_events.find(
+      (e) => e.p_rule_id === "agent_model_capability",
+    );
+    assert.equal(denial?.p_decision, "DENY_EXECUTION");
+    assert.equal(db.tables.governed_executions[0].workflow_outcome, "DENIED_BEFORE_EXECUTION");
+    // The refusal carries correlation to the recorded denial.
+    assert.equal(body.nexora.decision, "DENY_EXECUTION");
+    assert.equal(body.nexora.rule_id, "agent_model_capability");
+    assert.equal(body.nexora.execution_id, db.tables.governed_executions[0].id);
+    assert.equal(res.headers.get("x-nexora-execution-id"), db.tables.governed_executions[0].id);
+    assert.equal(res.headers.get("x-nexora-decision"), "DENY_EXECUTION");
+    assert.equal(db.tables.requests, undefined);
+  });
+});
+
+for (const [label, request, code, status = 400] of [
+  ["stream:true", { body: chatBody(undefined, { stream: true }) }, "stream_unsupported"],
+  [
+    "response_format json_schema",
+    {
+      body: chatBody(undefined, {
+        response_format: { type: "json_schema", json_schema: { name: "x", schema: {} } },
+      }),
+    },
+    "unsupported_parameter",
+  ],
+  [
+    "response_format json_object",
+    { body: chatBody(undefined, { response_format: { type: "json_object" } }) },
+    "unsupported_parameter",
+  ],
+  [
+    "image content part",
+    {
+      body: chatBody([
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Describe this." },
+            { type: "image_url", image_url: { url: "https://example.com/a.png" } },
+          ],
+        },
+      ]),
+    },
+    "unsupported_content",
+  ],
+  [
+    "oversized body",
+    { body: chatBody([{ role: "user", content: "x".repeat(40_000) }]) },
+    "request_too_large",
+    413,
+  ],
+  ["invalid JSON", { raw: "{not json" }, null],
+  ["tool role", { body: chatBody([{ role: "tool", content: "x" }]) }, null],
+  [
+    "tools requested",
+    { body: chatBody(undefined, { tools: [{ type: "function", function: { name: "f" } }] }) },
+    "tools_unsupported",
+  ],
+  [
+    "prompt over 20,000 characters across messages",
+    {
+      body: chatBody([
+        { role: "system", content: "s".repeat(10_000) },
+        { role: "user", content: "u".repeat(10_000) },
+      ]),
+    },
+    "context_length_exceeded",
+  ],
+  ["non-UUID Idempotency-Key", { headers: { "idempotency-key": "not-a-uuid" } }, null],
+]) {
+  test(`chat.completions: ${label} returns ${status} before admission and provider`, async () => {
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      const { res, body } = await postChat(request);
+      assert.equal(res.status, status);
+      assertOpenAiError(body, "invalid_request_error");
+      if (code) assert.equal(body.error.code, code);
+      if (label === "stream:true")
+        assert.match(body.error.message, /streaming is not supported yet/i);
+      assertNothingAdmitted(db, fetchCalls);
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Happy path and parity with /api/agent kind:"model"
+// ---------------------------------------------------------------------------
+
+test("chat.completions: allowed request makes exactly one provider call with OpenAI shape", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const key = crypto.randomUUID();
+    const { res, body } = await postChat({
+      headers: { "idempotency-key": key },
+      body: chatBody(
+        [
+          { role: "system", content: "Be brief." },
+          { role: "user", content: [{ type: "text", text: "Say hello." }] },
+        ],
+        { temperature: 0.2, max_tokens: 50, user: "end-user-1", stream: false },
+      ),
+    });
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(fetchCalls.length, 1);
+    assert.match(
+      fetchCalls[0].url,
+      /generativelanguage\.googleapis\.com\/.*gemini-flash-lite-latest:generateContent$/,
+    );
+    const sent = JSON.parse(fetchCalls[0].init.body).contents[0].parts[0].text;
+    assert.match(sent, /\[system\]\nBe brief\.\n\n\[user\]\nSay hello\.$/);
+    assert.equal(JSON.parse(fetchCalls[0].init.body).generationConfig.temperature, undefined);
+
+    assert.equal(body.object, "chat.completion");
+    assert.equal(body.model, MODEL);
+    assert.equal(typeof body.created, "number");
+    assert.match(body.id, /^chatcmpl-/);
+    assert.deepEqual(body.choices, [
+      {
+        index: 0,
+        message: { role: "assistant", content: "Hello from the governed model." },
+        finish_reason: "stop",
+      },
+    ]);
+    assert.deepEqual(body.usage, { prompt_tokens: 42, completion_tokens: 7, total_tokens: 49 });
+
+    const [request] = db.tables.requests;
+    assert.equal(body.nexora.request_id, request.id);
+    assert.equal(body.nexora.decision, "ALLOW");
+    assert.equal(body.nexora.redacted, false);
+    assert.deepEqual(body.nexora.policy, { name: "policy-p-allow", version: 3 });
+    assert.equal(res.headers.get("x-nexora-request-id"), request.id);
+    assert.equal(res.headers.get("x-nexora-decision"), "ALLOW");
+
+    // Attribution, settlement and audit.
+    assert.equal(request.agent_id, AGENT);
+    assert.equal(request.org_id, ORG);
+    assert.equal(request.idempotency_key, key);
+    assert.equal(request.status, "completed");
+    assert.equal(request.input_tokens, 42);
+    assert.equal(request.output_tokens, 7);
+    assert.equal(request.provider_response_id, "resp-test-1");
+    const reserve = db.rpcCalls.find((c) => c.fn === "nexora_reserve");
+    const settle = db.rpcCalls.find((c) => c.fn === "nexora_settle");
+    assert.equal(reserve.args.p_key, key);
+    assert.equal(settle.args.p_key, key);
+    assert.deepEqual(
+      db.tables.audit_events.map((a) => [a.action, a.result]),
+      [
+        ["gateway.dispatch", "reserved"],
+        ["gateway.request", "completed"],
+      ],
+    );
+    assert.deepEqual(
+      db.tables.governance_events.map((e) => e.p_enforcement_point),
+      ["PRE_EXECUTION", "PRE_MODEL_INVOCATION", "PRE_RESPONSE"],
+    );
+    assert.equal(db.tables.governed_executions[0].workflow_outcome, "COMPLETED");
+    assert.equal(body.nexora.execution_id, db.tables.governed_executions[0].id);
+  });
+});
+
+function shape(db) {
+  return {
+    rpc: db.rpcCalls.map((c) => c.fn),
+    writes: db.writes.map((w) => `${w.op}:${w.table}`),
+    request: (({ id, idempotency_key, latency_ms, created_at, ...rest }) => rest)(
+      db.tables.requests?.[0] ?? {},
+    ),
+    audit: (db.tables.audit_events ?? []).map(
+      ({ id, created_at, request_id, metadata, ...rest }) => rest,
+    ),
+    governance: (db.tables.governance_events ?? []).map((e) => [
+      e.p_enforcement_point,
+      e.p_decision,
+      e.p_policy_id,
+      e.p_policy_version,
+      e.p_agent_id,
+      e.p_application_id,
+    ]),
+    execution: (db.tables.governed_executions ?? []).map((e) => [
+      e.actor_type,
+      e.agent_id,
+      e.application_id,
+      e.workflow_outcome,
+      e.governance_outcome,
+    ]),
+  };
+}
+
+for (const [label, messages, agentPrompt] of [
+  ["allowed", [{ role: "user", content: "Say hello." }], "[user]\nSay hello."],
+  ["blocked", [{ role: "user", content: `Card ${CARD}` }], `[user]\nCard ${CARD}`],
+]) {
+  test(`chat.completions: ${label} request records exactly what /api/agent kind:model records`, async () => {
+    let viaOpenAi, viaAgent, fetchesOpenAi, fetchesAgent;
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      const { res } = await postChat({ body: chatBody(messages) });
+      assert.equal(res.status, label === "allowed" ? 200 : 403);
+      viaOpenAi = shape(db);
+      fetchesOpenAi = fetchCalls.map((c) => [c.url, c.init.body]);
+    });
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      const res = await AGENT_POST({
+        request: new Request("https://app.example/api/agent", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${REAL_TOKEN}` },
+          body: JSON.stringify({
+            kind: "model",
+            modelKey: MODEL,
+            prompt: agentPrompt,
+            idempotencyKey: crypto.randomUUID(),
+          }),
+        }),
+      });
+      assert.equal(res.status, 200);
+      viaAgent = shape(db);
+      fetchesAgent = fetchCalls.map((c) => [c.url, c.init.body]);
+    });
+    assert.deepEqual(viaOpenAi, viaAgent);
+    assert.deepEqual(fetchesOpenAi, fetchesAgent);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Policy BLOCK across roles
+// ---------------------------------------------------------------------------
+
+for (const role of ["user", "system", "assistant", "developer"]) {
+  test(`chat.completions: card number in a ${role} message is blocked with 0 provider calls`, async () => {
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      const messages =
+        role === "user"
+          ? [{ role: "user", content: `Charge ${CARD} please.` }]
+          : [
+              { role, content: `Reference card ${CARD}.` },
+              { role: "user", content: "Summarize the conversation." },
+            ];
+      const { res, body } = await postChat({ body: chatBody(messages) });
+      assert.equal(res.status, 403, JSON.stringify(body));
+      assertOpenAiError(body, "policy_violation");
+      assert.equal(body.error.code, "BLOCK");
+      assert.doesNotMatch(JSON.stringify(body), /4111/);
+      assert.equal(fetchCalls.length, 0, "provider fetch must not be invoked");
+      assert.equal(
+        db.rpcCalls.some((c) => c.fn === "nexora_reserve"),
+        false,
+      );
+      const [request] = db.tables.requests;
+      assert.equal(request.status, "blocked");
+      assert.equal(request.policy_id, "p-block-card");
+      assert.equal(body.nexora.request_id, request.id);
+      assert.equal(body.nexora.decision, "BLOCK");
+      assert.equal(res.headers.get("x-nexora-decision"), "BLOCK");
+      assert.ok(db.tables.security_findings.some((f) => f.category === "credit_card"));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Approval, budget and provider-error mapping (same pipeline outcomes)
+// ---------------------------------------------------------------------------
+
+test("chat.completions: approval policy returns 202 approval_required, no provider call", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    db.tables.policies.unshift(
+      policy("p-approve", 5, "REQUIRE_APPROVAL", [
+        { field: "model_key", op: "equals", value: MODEL },
+      ]),
+    );
+    const { res, body } = await postChat();
+    assert.equal(res.status, 202, JSON.stringify(body));
+    assertOpenAiError(body, "approval_required");
+    assert.equal(body.nexora.approval_id, db.tables.approvals[0].id);
+    assert.equal(fetchCalls.length, 0);
+  });
+});
+
+test("chat.completions: budget denial returns 429 insufficient_quota, no provider call", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    db.tables.budgets.push({
+      org_id: ORG,
+      name: "Monthly cap",
+      limit_usd: 0.000001,
+      action_on_exceed: "BLOCK",
+      period: "monthly",
+      status: "active",
+    });
+    const { res, body } = await postChat();
+    assert.equal(res.status, 429, JSON.stringify(body));
+    assertOpenAiError(body, "insufficient_quota");
+    assert.equal(body.error.code, "budget_exceeded");
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(db.tables.requests[0].status, "blocked");
+  });
+});
+
+test("chat.completions: reservation refusal returns 429, no provider call", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const rpc = db.rpc.bind(db);
+    db.rpc = async (fn, args) =>
+      fn === "nexora_reserve"
+        ? (db.rpcCalls.push({ fn, args }),
+          { data: { admitted: false, reason: "Monthly plan request limit reached." }, error: null })
+        : rpc(fn, args);
+    const { res, body } = await postChat();
+    assert.equal(res.status, 429, JSON.stringify(body));
+    assert.equal(body.error.message, "Monthly plan request limit reached.");
+    assert.equal(fetchCalls.length, 0);
+  });
+});
+
+test("chat.completions: provider failure returns 502 with a safe message, reservation kept", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    globalThis.fetch = async (url, init) => {
+      fetchCalls.push({ url: String(url), init });
+      return new Response("upstream secret detail", { status: 500 });
+    };
+    const { res, body } = await postChat();
+    assert.equal(res.status, 502, JSON.stringify(body));
+    assertOpenAiError(body, "provider_error");
+    assert.doesNotMatch(JSON.stringify(body), /upstream secret detail/);
+    assert.equal(fetchCalls.length, 1, "no automatic retry");
+    assert.equal(db.tables.requests[0].status, "provider_error");
+    assert.equal(
+      db.rpcCalls.some((c) => c.fn === "nexora_settle"),
+      false,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Idempotency
+// ---------------------------------------------------------------------------
+
+test("chat.completions: Idempotency-Key header drives claim, request and reservation; replay denied", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const key = crypto.randomUUID();
+    const first = await postChat({ headers: { "idempotency-key": key } });
+    assert.equal(first.res.status, 200);
+    assert.equal(db.rpcCalls.find((c) => c.fn === "nexora_claim_agent").args.p_key, key);
+    assert.equal(db.tables.requests[0].idempotency_key, key);
+    const replay = await postChat({ headers: { "idempotency-key": key } });
+    assert.equal(replay.res.status, 403);
+    assert.equal(replay.body.error.code, "admission_denied");
+    assert.equal(fetchCalls.length, 1, "a replayed key never reaches the provider");
+    assert.equal(db.tables.requests.length, 1);
+  });
+});
+
+test("chat.completions: without the header each call gets a fresh UUID key", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    await postChat();
+    await postChat();
+    const keys = db.tables.requests.map((r) => r.idempotency_key);
+    assert.equal(keys.length, 2);
+    assert.notEqual(keys[0], keys[1]);
+    for (const key of keys) assert.match(key, /^[0-9a-f-]{36}$/);
+    assert.equal(fetchCalls.length, 2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /v1/models
+// ---------------------------------------------------------------------------
+
+test("models: lists only the caller org's active models with a configured provider", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const { res, body } = await getModels();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.deepEqual(body, {
+      object: "list",
+      data: [
+        {
+          id: MODEL,
+          object: "model",
+          created: Date.parse("2026-11-01T00:00:00Z") / 1000,
+          owned_by: "google",
+        },
+      ],
+    });
+    assert.equal(db.rpcCalls[0].fn, "nexora_claim_agent", "admission runs through claimAgent");
+    assert.equal(fetchCalls.length, 0);
+  });
+});
+
+test("models: configuring OpenAI adds the org's OpenAI model, never another org's", async () => {
+  await withEnv({}, async () => {
+    process.env.OPENAI_API_KEY = "synthetic-openai-test-key";
+    const { body } = await getModels();
+    assert.deepEqual(
+      body.data.map((m) => m.id),
+      [MODEL, "openai/gpt-4.1-mini"],
+    );
+  });
+});
+
+for (const [label, authorization, status] of [
+  ["missing", null, 401],
+  ["malformed", "Bearer nxr_short", 401],
+  ["forged", `Bearer ${FORGED_TOKEN}`, 403],
+]) {
+  test(`models: ${label} credential returns ${status} OpenAI error`, async () => {
+    await withEnv({}, async ({ db }) => {
+      const { res, body } = await getModels(authorization);
+      assert.equal(res.status, status);
+      assert.equal(typeof body.error.message, "string");
+      assert.equal(body.data, undefined);
+      assert.equal(db.rpcCalls.length, 0);
+    });
+  });
+}
+
+test("wrong methods return 405 OpenAI errors, not the HTML shell", async () => {
+  for (const [route, method, allow] of [
+    [ChatRoute, "GET", "POST"],
+    [ModelsRoute, "POST", "GET"],
+  ]) {
+    const res = await route.options.server.handlers[method]({
+      request: new Request("https://app.example/v1/x", { method }),
+    });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get("allow"), allow);
+    assert.equal((await res.json()).error.code, "method_not_allowed");
+  }
+});
