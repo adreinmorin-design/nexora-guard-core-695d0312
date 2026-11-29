@@ -42,6 +42,15 @@ export const agentTaskInput = z.discriminatedUnion("kind", [
 ]);
 export type AgentTaskInput = z.infer<typeof agentTaskInput>;
 
+export const MAX_JSON_BODY_BYTES = 32768;
+
+export class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super("Request body exceeds 32 KiB.");
+    this.name = "RequestBodyTooLargeError";
+  }
+}
+
 export async function readLimitedJson(request: Request) {
   if (!request.headers.get("content-type")?.startsWith("application/json"))
     throw new Error("JSON body required.");
@@ -54,7 +63,7 @@ export async function readLimitedJson(request: Request) {
     while (true) {
       const { value, done } = await reader.read();
       size += value?.byteLength ?? 0;
-      if (size > 32768) throw new Error("Request body exceeds 32 KiB.");
+      if (size > MAX_JSON_BODY_BYTES) throw new RequestBodyTooLargeError();
       text += decoder.decode(value, { stream: !done });
       if (done) break;
     }

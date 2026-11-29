@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { checked, makeStore } from "./gateway.server";
 import { runGovernedRequest } from "./pipeline";
-import { executeProviderRequest } from "../ai-gateway.server";
+import { executeProviderRequest, providerReadiness } from "../ai-gateway.server";
 import { agentBearer, hashCredential } from "./agent-credentials";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
@@ -463,4 +463,44 @@ export async function runAgentOperation(
     }),
   );
   return { status: "completed", reason: "Read completed.", output: JSON.stringify(rows) };
+}
+
+/**
+ * Models an agent may target: active models of the agent's own organization
+ * whose provider is active and has a server-configured credential. The
+ * organization always comes from the authenticated credential.
+ */
+export async function listAgentModels(orgId: string, agentId: string) {
+  await activeAgent(orgId, agentId);
+  const [models, providers] = await Promise.all([
+    checked(
+      db
+        .from("models")
+        .select("model_key,provider_id,status,created_at")
+        .eq("org_id", orgId)
+        .eq("status", "active"),
+    ),
+    checked(
+      db
+        .from("providers")
+        .select("id,vendor,status,org_id")
+        .eq("org_id", orgId)
+        .eq("status", "active"),
+    ),
+  ]);
+  const byId = new Map<string, any>(
+    providers.filter((p: any) => p.org_id === orgId).map((p: any) => [p.id, p]),
+  );
+  return (models as any[]).flatMap((m) => {
+    const provider = byId.get(m.provider_id);
+    if (!provider || m.status !== "active" || providerReadiness(provider.vendor) !== "CONFIGURED")
+      return [];
+    return [
+      {
+        modelKey: String(m.model_key),
+        vendor: String(provider.vendor),
+        createdAt: m.created_at ?? null,
+      },
+    ];
+  });
 }

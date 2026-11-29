@@ -280,3 +280,10 @@ schema changes, subscription overrides or backend cutover were performed.
   Text variable, which the deploy's `--var` set replaced. `deploy.yml` now passes `--keep-vars`
   and can sync server secrets from GitHub Actions secrets (`wrangler secret bulk`, non-empty
   only, never printed).
+- OpenAI-compatible endpoint (2026-11-29): `POST /v1/chat/completions` and `GET /v1/models`
+  accept an `nxr_` agent credential so OpenAI SDK apps can set `base_url` to NEXORA. They reuse
+  the `/api/agent` model path unchanged (claim, `model:invoke`, intent, pipeline, settlement,
+  audit); messages of every role are flattened into the inspected prompt. Status contract and
+  limits (no streaming, text only) are in `docs/openai-compatible.md`. Unit tests 33/33 with
+  parity against `/api/agent`; local workerd shows 401 JSON without a credential.
+  **IMPLEMENTED**, not deployed; live use is **NOT_VERIFIED**.

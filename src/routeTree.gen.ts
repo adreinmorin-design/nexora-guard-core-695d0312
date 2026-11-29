@@ -25,6 +25,7 @@ import { Route as AuthenticatedExecutionControlRouteImport } from './routes/_aut
 import { Route as AuthenticatedOverviewRouteImport } from './routes/_authenticated/overview'
 import { Route as ApiAgentRouteImport } from './routes/api.agent'
 import { Route as ApiMcpRouteImport } from './routes/api.mcp'
+import { Route as V1ModelsRouteImport } from './routes/v1.models'
 import { Route as AuthenticatedAdminAiControlRouteImport } from './routes/_authenticated/admin.ai-control'
 import { Route as AuthenticatedAdminBillingRouteImport } from './routes/_authenticated/admin.billing'
 import { Route as AuthenticatedAdminUsersRouteImport } from './routes/_authenticated/admin.users'
@@ -42,6 +43,7 @@ import { Route as ApiAgentConnectRouteImport } from './routes/api.agent.connect'
 import { Route as ApiAgentInventoryRouteImport } from './routes/api.agent.inventory'
 import { Route as ApiAgentTokenRouteImport } from './routes/api.agent.token'
 import { Route as ApiPaddleWebhookRouteImport } from './routes/api.paddle.webhook'
+import { Route as V1ChatCompletionsRouteImport } from './routes/v1.chat.completions'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -123,6 +125,11 @@ const ApiAgentRoute = ApiAgentRouteImport.update({
 const ApiMcpRoute = ApiMcpRouteImport.update({
   id: '/api/mcp',
   path: '/api/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const V1ModelsRoute = V1ModelsRouteImport.update({
+  id: '/v1/models',
+  path: '/v1/models',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedAdminAiControlRoute =
@@ -221,6 +228,11 @@ const ApiPaddleWebhookRoute = ApiPaddleWebhookRouteImport.update({
   path: '/api/paddle/webhook',
   getParentRoute: () => rootRouteImport,
 } as any)
+const V1ChatCompletionsRoute = V1ChatCompletionsRouteImport.update({
+  id: '/v1/chat/completions',
+  path: '/v1/chat/completions',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -238,6 +250,7 @@ export interface FileRoutesByFullPath {
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
   '/api/mcp': typeof ApiMcpRoute
+  '/v1/models': typeof V1ModelsRoute
   '/admin/ai-control': typeof AuthenticatedAdminAiControlRoute
   '/admin/billing': typeof AuthenticatedAdminBillingRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
@@ -255,6 +268,7 @@ export interface FileRoutesByFullPath {
   '/api/agent/inventory': typeof ApiAgentInventoryRoute
   '/api/agent/token': typeof ApiAgentTokenRoute
   '/api/paddle/webhook': typeof ApiPaddleWebhookRoute
+  '/v1/chat/completions': typeof V1ChatCompletionsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -272,6 +286,7 @@ export interface FileRoutesByTo {
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
   '/api/mcp': typeof ApiMcpRoute
+  '/v1/models': typeof V1ModelsRoute
   '/admin/ai-control': typeof AuthenticatedAdminAiControlRoute
   '/admin/billing': typeof AuthenticatedAdminBillingRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
@@ -289,6 +304,7 @@ export interface FileRoutesByTo {
   '/api/agent/inventory': typeof ApiAgentInventoryRoute
   '/api/agent/token': typeof ApiAgentTokenRoute
   '/api/paddle/webhook': typeof ApiPaddleWebhookRoute
+  '/v1/chat/completions': typeof V1ChatCompletionsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -308,6 +324,7 @@ export interface FileRoutesById {
   '/_authenticated/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
   '/api/mcp': typeof ApiMcpRoute
+  '/v1/models': typeof V1ModelsRoute
   '/_authenticated/admin/ai-control': typeof AuthenticatedAdminAiControlRoute
   '/_authenticated/admin/billing': typeof AuthenticatedAdminBillingRoute
   '/_authenticated/admin/users': typeof AuthenticatedAdminUsersRoute
@@ -325,6 +342,7 @@ export interface FileRoutesById {
   '/api/agent/inventory': typeof ApiAgentInventoryRoute
   '/api/agent/token': typeof ApiAgentTokenRoute
   '/api/paddle/webhook': typeof ApiPaddleWebhookRoute
+  '/v1/chat/completions': typeof V1ChatCompletionsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -344,6 +362,7 @@ export interface FileRouteTypes {
     | '/overview'
     | '/api/agent'
     | '/api/mcp'
+    | '/v1/models'
     | '/admin/ai-control'
     | '/admin/billing'
     | '/admin/users'
@@ -361,6 +380,7 @@ export interface FileRouteTypes {
     | '/api/agent/inventory'
     | '/api/agent/token'
     | '/api/paddle/webhook'
+    | '/v1/chat/completions'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -378,6 +398,7 @@ export interface FileRouteTypes {
     | '/overview'
     | '/api/agent'
     | '/api/mcp'
+    | '/v1/models'
     | '/admin/ai-control'
     | '/admin/billing'
     | '/admin/users'
@@ -395,6 +416,7 @@ export interface FileRouteTypes {
     | '/api/agent/inventory'
     | '/api/agent/token'
     | '/api/paddle/webhook'
+    | '/v1/chat/completions'
   id:
     | '__root__'
     | '/'
@@ -413,6 +435,7 @@ export interface FileRouteTypes {
     | '/_authenticated/overview'
     | '/api/agent'
     | '/api/mcp'
+    | '/v1/models'
     | '/_authenticated/admin/ai-control'
     | '/_authenticated/admin/billing'
     | '/_authenticated/admin/users'
@@ -430,6 +453,7 @@ export interface FileRouteTypes {
     | '/api/agent/inventory'
     | '/api/agent/token'
     | '/api/paddle/webhook'
+    | '/v1/chat/completions'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -442,7 +466,9 @@ export interface RootRouteChildren {
   TermsRoute: typeof TermsRoute
   ApiAgentRoute: typeof ApiAgentRouteWithChildren
   ApiMcpRoute: typeof ApiMcpRoute
+  V1ModelsRoute: typeof V1ModelsRoute
   ApiPaddleWebhookRoute: typeof ApiPaddleWebhookRoute
+  V1ChatCompletionsRoute: typeof V1ChatCompletionsRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -557,6 +583,13 @@ declare module '@tanstack/react-router' {
       path: '/api/mcp'
       fullPath: '/api/mcp'
       preLoaderRoute: typeof ApiMcpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/models': {
+      id: '/v1/models'
+      path: '/v1/models'
+      fullPath: '/v1/models'
+      preLoaderRoute: typeof V1ModelsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/admin/ai-control': {
@@ -678,6 +711,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPaddleWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/v1/chat/completions': {
+      id: '/v1/chat/completions'
+      path: '/v1/chat/completions'
+      fullPath: '/v1/chat/completions'
+      preLoaderRoute: typeof V1ChatCompletionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -756,7 +796,9 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRoute: TermsRoute,
   ApiAgentRoute: ApiAgentRouteWithChildren,
   ApiMcpRoute: ApiMcpRoute,
+  V1ModelsRoute: V1ModelsRoute,
   ApiPaddleWebhookRoute: ApiPaddleWebhookRoute,
+  V1ChatCompletionsRoute: V1ChatCompletionsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
