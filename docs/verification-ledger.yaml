@@ -696,6 +696,7 @@ verification_session_2026_11_25:
   audit_export:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
+    migration_applied_live: "20261129000100_audit_export_capability applied to Nexora Guard (pivwdmtcfzanrcbpkdqn) 2026-11-29 via apply_migration; read-only SQL: nexora_start_connection and nexora_consent_connection both contain audit:export, neither executable by anon or authenticated; 27 migrations recorded."
     scope: "Console exportRecords server function (Audit Log, Requests, Findings, Execution Control Export button) and GET /api/export with the audit:export agent capability (docs/audit-export.md). Datasets requests, findings, audit, governance (hash-chain fields), executions, execution_events; CSV or NDJSON; UTC [from,to) range of at most 31 days; refused above 50,000 rows; read-only except one audit.export audit event."
     evidence:
       - "tests/audit-export.test.mjs 48/48 under node --test (bun run test:export) and bun test. Only the Supabase clients are faked; the fake applies eq/gte/lt, ordering and range batching, projects only the selected columns and refuses select('*')."
