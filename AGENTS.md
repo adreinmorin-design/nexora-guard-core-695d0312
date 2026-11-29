@@ -181,8 +181,8 @@ Treat these as release blockers until resolved and verified:
 
 ## Compatibility and verification
 
-- Failure summaries use an authenticated server function, tenant-matched administrator membership and allowlisted evidence projection before AI Gateway dispatch; advisory output cannot execute or change governance.
-- Keep failure-summary AI Gateway SDK helpers in server-only modules, using native streamed Responses with request-local correlation and no automatic retries.
+- Failure summaries use an authenticated server function, tenant-matched administrator membership and allowlisted evidence projection before Gemini dispatch; advisory output cannot execute or change governance.
+- Keep failure-summary Gemini calls in server-only modules: one native non-streamed `generateContent` request with `x-goog-api-key` (`GOOGLE_AI_API_KEY`, fallback `GEMINI_API_KEY`, base URL allowlisted via the provider adapter helpers), a bounded timeout, a small output-token cap, request-local correlation (Google `responseId`) and no automatic retries; fail closed as "not configured" without a key. It does not go through the governed request pipeline.
 
 - Use the router's exported error-boundary props to preserve compatibility with unknown thrown values.
 - Keep dependency overrides compatible with their consumers; verify real page loading as well as regression tests after lockfile changes.

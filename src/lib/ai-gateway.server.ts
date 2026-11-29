@@ -70,7 +70,7 @@ export function providerCredentialVariable(vendor: string): string {
   return `NEXORA_${vendorEnvPart(vendor)}_API_KEY`;
 }
 
-function providerKey(vendor: string): string | undefined {
+export function providerKey(vendor: string): string | undefined {
   vendor = canonicalVendor(vendor);
   if (vendor === "openai")
     return nonEmpty("OPENAI_API_KEY") ?? nonEmpty("OPEN_AI_PLATFORM_API_KEY");
@@ -139,7 +139,7 @@ export function validateProviderBaseUrl(raw: string, vendor: string): string {
   return url.toString().replace(/\/$/, "");
 }
 
-function providerBaseUrl(vendor: string): string | undefined {
+export function providerBaseUrl(vendor: string): string | undefined {
   vendor = canonicalVendor(vendor);
   const configured = configuredProviderBase(vendor);
   const raw = configured ?? DEFAULT_PROVIDER_BASES[vendor];

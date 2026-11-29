@@ -121,3 +121,262 @@ test("tenant administrator can summarize a recorded failed request", async () =>
   assert.equal(calls, 1);
   assert.equal(result, "summarized");
 });
+
+// --- Gemini summary call (src/lib/failure-ai/summary.server.ts) ---------------
+// Only global fetch is faked; the real authorization gate, evidence projection
+// and summary module run.
+const { generateFailureSummary, safeSummaryError, SUMMARY_TIMEOUT_MS } =
+  await import("../src/lib/failure-ai/summary.server.ts");
+
+const SUMMARY_ENV = [
+  "GOOGLE_AI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_AI_BASE_URL",
+  "PROVIDER_ALLOWED_ORIGINS",
+  "FAILURE_SUMMARY_MODEL",
+  "LOVABLE_API_KEY",
+];
+
+async function withSummaryEnv(env, respond, fn) {
+  const saved = Object.fromEntries(SUMMARY_ENV.map((name) => [name, process.env[name]]));
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  for (const name of SUMMARY_ENV) delete process.env[name];
+  Object.assign(process.env, env);
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return respond(url, init);
+  };
+  try {
+    await fn(calls);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [name, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  }
+}
+
+const geminiReply = (output, extra = {}) =>
+  new Response(
+    JSON.stringify({
+      responseId: "resp-abc123",
+      candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(output) }] } }],
+      ...extra,
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+
+const validOutput = {
+  summary: "Policy blocked the request before any provider call.",
+  nextSteps: ["Review the recorded policy version.", "Disable the policy now."],
+  evidenceIndices: [0, 99],
+};
+
+const failedRecord = {
+  org_id: "a",
+  status: "provider_error",
+  decision: "LOG",
+  reason: "secret-user-input",
+  prompt_preview: "secret-prompt",
+  response_preview: "secret-response",
+};
+const failedEvents = [
+  {
+    stage: "execution",
+    status: "failed",
+    detail: { providerFailureReason: "secret-error", password: "secret-password" },
+  },
+];
+
+test("summary without a Google key is not configured and never fetches", async () => {
+  // A leftover Lovable key must not enable the feature.
+  await withSummaryEnv(
+    { GOOGLE_AI_API_KEY: "  ", LOVABLE_API_KEY: "lovable-key" },
+    () => geminiReply(validOutput),
+    async (calls) => {
+      const error = await generateFailureSummary(new Request("https://app.test/"), ["x"]).catch(
+        (e) => e,
+      );
+      assert.equal(safeSummaryError(error), "AI summaries are not configured.");
+      assert.equal(calls.length, 0);
+    },
+  );
+});
+
+test("summary with a non-allowlisted Google base URL fails closed without fetching", async () => {
+  await withSummaryEnv(
+    { GOOGLE_AI_API_KEY: "gk", GOOGLE_AI_BASE_URL: "https://evil.example.com/v1beta/models" },
+    () => geminiReply(validOutput),
+    async (calls) => {
+      const error = await generateFailureSummary(new Request("https://app.test/"), ["x"]).catch(
+        (e) => e,
+      );
+      assert.equal(safeSummaryError(error), "AI summaries are not configured.");
+      assert.equal(calls.length, 0);
+    },
+  );
+});
+
+for (const [name, memberships] of [
+  ["non-administrator", [{ org_id: "a", role: "member" }]],
+  ["cross-tenant administrator", [{ org_id: "b", role: "org_admin" }]],
+]) {
+  test(`${name} cannot reach Gemini even with a key configured`, async () => {
+    await withSummaryEnv(
+      { GOOGLE_AI_API_KEY: "gk" },
+      () => geminiReply(validOutput),
+      async (calls) => {
+        await assert.rejects(
+          authorizeFailureSummary(failedRecord, memberships, async (record) =>
+            generateFailureSummary(
+              new Request("https://app.test/"),
+              buildFailureEvidence(record, failedEvents),
+            ),
+          ),
+          /administrator/,
+        );
+        assert.equal(calls.length, 0);
+      },
+    );
+  });
+}
+
+test("tenant administrator summary makes one Gemini call with allowlisted evidence only", async () => {
+  await withSummaryEnv(
+    { GEMINI_API_KEY: "gemini-fallback-key" },
+    () => geminiReply(validOutput),
+    async (calls) => {
+      let evidence;
+      const result = await authorizeFailureSummary(
+        failedRecord,
+        [{ org_id: "a", role: "org_admin" }],
+        async (record) => {
+          evidence = buildFailureEvidence(record, failedEvents);
+          return generateFailureSummary(new Request("https://app.test/"), evidence);
+        },
+      );
+      assert.equal(calls.length, 1);
+      const [{ url, init }] = calls;
+      assert.equal(
+        url,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
+      );
+      assert.equal(init.method, "POST");
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("x-goog-api-key"), "gemini-fallback-key");
+      assert.equal(headers.get("authorization"), null);
+      const body = JSON.parse(init.body);
+      assert.deepEqual(Object.keys(body).sort(), [
+        "contents",
+        "generationConfig",
+        "systemInstruction",
+      ]);
+      assert.ok(body.generationConfig.maxOutputTokens <= 1024);
+      assert.equal(body.contents.length, 1);
+      const sent = JSON.parse(body.contents[0].parts[0].text);
+      assert.deepEqual(
+        sent,
+        evidence.map((text, index) => ({ index, text })),
+      );
+      assert.equal(init.body.includes("secret-"), false);
+      assert.equal(result.summary, validOutput.summary);
+      assert.deepEqual(result.nextSteps, ["Review the recorded policy version."]);
+      assert.deepEqual(result.citations, [0]);
+      assert.equal(result.correlationId, "resp-abc123");
+    },
+  );
+});
+
+test("configured summary model and request-local correlation fallback", async () => {
+  await withSummaryEnv(
+    { GOOGLE_AI_API_KEY: "gk", FAILURE_SUMMARY_MODEL: "gemini-2.5-flash" },
+    () => geminiReply(validOutput, { responseId: undefined }),
+    async (calls) => {
+      const result = await generateFailureSummary(new Request("https://app.test/"), ["e0"]);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].url, /\/models\/gemini-2\.5-flash:generateContent$/);
+      assert.match(result.correlationId, /^[0-9a-f-]{36}$/);
+    },
+  );
+});
+
+test("upstream error returns a safe message and is not retried", async () => {
+  await withSummaryEnv(
+    { GOOGLE_AI_API_KEY: "gk" },
+    () =>
+      new Response(JSON.stringify({ error: { message: "secret-upstream-detail gk" } }), {
+        status: 503,
+      }),
+    async (calls) => {
+      const error = await generateFailureSummary(new Request("https://app.test/"), ["e0"]).catch(
+        (e) => e,
+      );
+      assert.equal(safeSummaryError(error), "AI summary request failed (HTTP 503).");
+      assert.equal(calls.length, 1);
+    },
+  );
+});
+
+test("network failure returns a safe message and is not retried", async () => {
+  await withSummaryEnv(
+    { GOOGLE_AI_API_KEY: "gk" },
+    () => {
+      throw new TypeError("secret-socket-detail");
+    },
+    async (calls) => {
+      const error = await generateFailureSummary(new Request("https://app.test/"), ["e0"]).catch(
+        (e) => e,
+      );
+      assert.equal(safeSummaryError(error), "AI summary request could not be completed.");
+      assert.equal(calls.length, 1);
+    },
+  );
+});
+
+test("timeout aborts within the bound, returns a safe message and is not retried", async () => {
+  assert.ok(SUMMARY_TIMEOUT_MS <= 20_000);
+  const realSetTimeout = globalThis.setTimeout;
+  // Fire the summary timeout immediately so the test does not wait 15s.
+  globalThis.setTimeout = (fn, ms, ...args) =>
+    realSetTimeout(fn, ms === SUMMARY_TIMEOUT_MS ? 0 : ms, ...args);
+  try {
+    await withSummaryEnv(
+      { GOOGLE_AI_API_KEY: "gk" },
+      (_url, init) =>
+        new Promise((_, reject) =>
+          init.signal.addEventListener("abort", () => reject(init.signal.reason)),
+        ),
+      async (calls) => {
+        const error = await generateFailureSummary(new Request("https://app.test/"), ["e0"]).catch(
+          (e) => e,
+        );
+        assert.equal(
+          safeSummaryError(error),
+          "AI summary request timed out. No retry was attempted.",
+        );
+        assert.equal(calls.length, 1);
+      },
+    );
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test("blocked or non-JSON Gemini output is declined, not retried", async () => {
+  for (const reply of [
+    () => new Response(JSON.stringify({ promptFeedback: { blockReason: "SAFETY" } })),
+    () =>
+      new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: "not json" }] } }] }),
+      ),
+  ]) {
+    await withSummaryEnv({ GOOGLE_AI_API_KEY: "gk" }, reply, async (calls) => {
+      const error = await generateFailureSummary(new Request("https://app.test/"), ["e0"]).catch(
+        (e) => e,
+      );
+      assert.equal(safeSummaryError(error), "AI returned no summary or declined this request.");
+      assert.equal(calls.length, 1);
+    });
+  }
+});

@@ -74,8 +74,9 @@ Model providers (set the ones you use):
 
 - `OPENAI_API_KEY` (or `OPEN_AI_PLATFORM_API_KEY`)
 - `ANTHROPIC_API_KEY`
-- `GOOGLE_AI_API_KEY` (or `GEMINI_API_KEY`)
-- `LOVABLE_API_KEY`, used by the failure-summary AI Gateway
+- `GOOGLE_AI_API_KEY` (or `GEMINI_API_KEY`), also used by the advisory "Summarize failure"
+  feature (Gemini `generateContent`; model from optional `FAILURE_SUMMARY_MODEL`, default
+  `gemini-flash-lite-latest`). Without it summaries report "not configured".
 
 Billing (Paddle):
 
