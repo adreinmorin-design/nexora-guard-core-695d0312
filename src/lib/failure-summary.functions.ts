@@ -13,6 +13,8 @@ export type FailureSummary = {
   nextSteps: string[];
   evidence: string[];
   citations: number[];
+  /** Google responseId for the summary call, or a request-local id when absent. */
+  correlationId: string;
 };
 
 export const summarizeFailedRequest = createServerFn({ method: "POST" })

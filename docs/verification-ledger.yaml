@@ -669,3 +669,12 @@ verification_session_2026_11_25:
       - "04:44:05Z: dashboard reads scoped to the new org: org_members, policies, approvals, budgets, security_findings, requests, agents."
       - "Read-only SQL: user 524cc78e-... email_confirmed_at set, last_sign_in_at 04:43:58Z; org 'Gmail Organization' (81111325-...) with org_admin, security_admin, governance_admin, agent_admin roles; billing_subscriptions plan team, status trialing, trial_ends_at 2026-12-12T04:44:03Z."
     negative_paths_covered_elsewhere: "Unauthenticated protected routes redirect to /auth (local workerd run); invalid JWT rejected by PostgREST (smoke); auth-middleware rejections unit-tested (tests/routes.test.mjs)."
+  failure_summary_gemini:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    evidence:
+      - "summary.server.ts calls POST {GOOGLE_AI_BASE_URL or https://generativelanguage.googleapis.com/v1beta/models}/{FAILURE_SUMMARY_MODEL|gemini-flash-lite-latest}:generateContent with x-goog-api-key from providerKey('google'); base URL validated by providerBaseUrl (PROVIDER_ALLOWED_ORIGINS); body fields systemInstruction, contents, generationConfig{maxOutputTokens 1024, responseMimeType, responseSchema}; 15s AbortController timeout combined with the request signal; one attempt; correlationId = Google responseId or request-local UUID."
+      - "tests/failure-summary.test.mjs 17/17 under node --test and bun test (10 new; only global fetch faked): no/blank key (with LOVABLE_API_KEY set) not configured with 0 fetches; non-allowlisted base URL 0 fetches; non-admin and cross-tenant admin 0 fetches; admin happy path exactly 1 fetch to generativelanguage URL with x-goog-api-key (GEMINI_API_KEY fallback), body carries only the buildFailureEvidence projection (no secret- markers), summary parsed from candidates[0].content.parts; HTTP 503, network error, timeout and blocked/non-JSON output give safe messages with exactly 1 fetch."
+      - "Mutation check: removing the key check failed the no-key test; adding a retry failed the upstream-error, network and timeout tests; src restored, 17/17."
+      - "verify-all.sh 20/20, bun test 186/186, lint, tsc, format:check pass. Built .output/server has no LOVABLE_API_KEY or @ai-sdk reference; .output/public has no x-goog-api-key/GOOGLE_AI_API_KEY/FAILURE_SUMMARY_MODEL."
+    blocker: "Live proof needs GOOGLE_AI_API_KEY set as a Worker secret, a deploy, and an administrator summarizing a recorded failed request on the live host."

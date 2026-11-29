@@ -15,6 +15,13 @@ upstream error body.
 The default endpoints are the vendors' official public APIs. Keep provider keys
 server-side and scope them to the minimum models and environments required.
 
+The advisory "Summarize failure" feature (`src/lib/failure-ai/summary.server.ts`)
+reuses the Google key and `GOOGLE_AI_BASE_URL` allowlist resolution, with model
+`FAILURE_SUMMARY_MODEL` (default `gemini-flash-lite-latest`). It is called only
+for a tenant-matched administrator with the allowlisted evidence projection, makes
+one non-streamed `generateContent` call (15s timeout, 1024 output tokens, no
+retries) and is not a governed execution. Without a key it reports "not configured".
+
 ## OpenAI-compatible vendors
 
 For a vendor or internal gateway exposing the Chat Completions shape, use a

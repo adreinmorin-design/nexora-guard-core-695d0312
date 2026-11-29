@@ -266,3 +266,11 @@ schema changes, subscription overrides or backend cutover were performed.
 - Live sign-up, email confirmation, sign-in and first-organization bootstrap on the Worker are
   **RUNTIME_VERIFIED** (2026-11-28). Supabase edge logs show the full sequence, and the new org
   has a Team trial ending 2026-12-12.
+- Failure summaries on Gemini (2026-11-29): "Summarize failure" no longer uses the Lovable AI
+  Gateway (`LOVABLE_API_KEY`, unavailable on Cloudflare Workers). `src/lib/failure-ai/summary.server.ts`
+  makes one non-streamed Gemini `generateContent` call with `x-goog-api-key`
+  (`GOOGLE_AI_API_KEY`, fallback `GEMINI_API_KEY`), model `FAILURE_SUMMARY_MODEL`
+  (default `gemini-flash-lite-latest`), 15s timeout, 1024 output tokens, no retries; the admin
+  gate and allowlisted evidence projection are unchanged. `ai` and `@ai-sdk/openai` were removed.
+  Unit tests 17/17 (fetch faked); **IMPLEMENTED**, not deployed; a live Gemini summary is
+  **NOT_VERIFIED**.
