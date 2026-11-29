@@ -287,3 +287,9 @@ schema changes, subscription overrides or backend cutover were performed.
   limits (no streaming, text only) are in `docs/openai-compatible.md`. Unit tests 33/33 with
   parity against `/api/agent`; local workerd shows 401 JSON without a credential.
   **IMPLEMENTED**, not deployed; live use is **NOT_VERIFIED**.
+- Live governed requests via Gemini (2026-11-29) are **RUNTIME_VERIFIED** on the Worker, for
+  both paths:
+  - **ALLOW:** request `fbea83e6…` completed, 55/7 tokens, $0.000008. Reserve, then the dispatch
+    audit, then the provider call, then the request row, then settle.
+  - **BLOCK:** request `a26f4f05…` was a card number blocked by Restricted Data Protection v1. It
+    made no reservation, wrote no dispatch audit and never called the provider.
