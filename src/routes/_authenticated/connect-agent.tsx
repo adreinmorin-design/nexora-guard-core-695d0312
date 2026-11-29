@@ -136,7 +136,11 @@ function ConnectAgent() {
               "developer",
             ].includes(role),
           )
-        : true;
+        : scope === "audit:export"
+          ? roles.some((role) =>
+              ["platform_admin", "org_admin", "governance_admin", "security_admin"].includes(role),
+            )
+          : true;
   const error = direct.error || approve.error || revoke.error || connections.error;
   const agents = connections.data?.agents ?? [];
   const total = agents.reduce(

@@ -53,6 +53,7 @@ run_check "governance" "Governance core tests" bun run test:governance
 run_check "mcp" "MCP enforcement tests" bun run test:mcp
 run_check "routes" "Route and auth boundary tests" bun run test:routes
 run_check "openai" "OpenAI-compatible endpoint tests" bun run test:openai
+run_check "export" "Governance record export tests" bun run test:export
 run_check "failure-summary" "Failure summary tests" bun run test:failure-summary
 run_check "database" "Database migration tests" bun run test:database
 run_check "hardening" "Hardening/auth runtime tests" bun run test:hardening

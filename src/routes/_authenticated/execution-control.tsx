@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { getLiveExecutionControl } from "@/lib/nexora.functions";
 import { PageHeader, Panel, Tag } from "@/components/nexora/primitives";
+import { ExportRecords } from "@/components/nexora/ExportRecords";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/execution-control")({
@@ -120,6 +121,7 @@ function LiveExecutionControl() {
           >
             Admin controls
           </Link>
+          <ExportRecords defaultDataset="executions" />
         </div>
       </div>
 

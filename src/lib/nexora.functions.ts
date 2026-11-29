@@ -413,6 +413,20 @@ export const listAudit = createServerFn({ method: "POST" })
     return data ?? [];
   });
 
+/**
+ * Read-only export of tenant governance records. The organization comes from
+ * the caller's membership (resolveWorkspace); the input carries no tenant.
+ * Role, range, row-cap, column and audit rules live in audit-export.server.
+ */
+export const exportRecords = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: unknown) => input)
+  .handler(async ({ data, context }: { data: unknown; context: any }) => {
+    const ws = await resolveWorkspace(context);
+    const { consoleExport } = await import("./nexora/audit-export.server");
+    return consoleExport(context, ws, data);
+  });
+
 // Every approvals column except decision_token.
 export const APPROVAL_LIST_COLUMNS =
   "id, org_id, request_id, requester_id, action, target, risk, reason, policy_id, " +
@@ -1135,6 +1149,7 @@ const connectionScope = z.enum([
   "policies:read",
   "model:invoke",
   "findings:resolve",
+  "audit:export",
 ]);
 
 export const inspectAgentConnection = createServerFn({ method: "POST" })
@@ -1164,7 +1179,7 @@ export const consentAgentConnection = createServerFn({ method: "POST" })
       .object({
         code: z.string().regex(/^[A-F0-9]{10}$/),
         allow: z.boolean(),
-        scopes: z.array(connectionScope).max(5),
+        scopes: z.array(connectionScope).max(6),
       })
       .parse(input),
   )
@@ -1191,7 +1206,7 @@ export const connectAgentDirect = createServerFn({ method: "POST" })
     z
       .object({
         name: z.string().trim().min(1).max(80),
-        scopes: z.array(connectionScope).min(1).max(5),
+        scopes: z.array(connectionScope).min(1).max(6),
       })
       .parse(input),
   )

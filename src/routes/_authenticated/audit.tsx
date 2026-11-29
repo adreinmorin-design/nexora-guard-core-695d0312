@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { listAudit } from "@/lib/nexora.functions";
 import { DataTable, PageHeader, Tag } from "@/components/nexora/primitives";
+import { ExportRecords } from "@/components/nexora/ExportRecords";
 
 export const Route = createFileRoute("/_authenticated/audit")({
   head: () => ({
@@ -31,7 +32,8 @@ function Audit() {
     <div>
       <PageHeader
         title="Audit Log"
-        subtitle="Audit records cannot be updated or deleted — the database denies both operations for every role."
+        subtitle="Audit records cannot be updated or deleted — the database denies both operations for every role. Showing the newest 200; use Export for a full date range."
+        actions={<ExportRecords defaultDataset="audit" />}
       />
       <DataTable
         columns={["Time", "Actor", "Action", "Resource", "Decision", "Risk", "Result", "Source"]}

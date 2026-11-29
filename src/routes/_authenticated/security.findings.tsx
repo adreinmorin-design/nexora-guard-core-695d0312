@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { listFindings } from "@/lib/nexora.functions";
 import { DataTable, PageHeader, Tag } from "@/components/nexora/primitives";
+import { ExportRecords } from "@/components/nexora/ExportRecords";
 
 export const Route = createFileRoute("/_authenticated/security/findings")({
   head: () => ({
@@ -38,15 +39,18 @@ function Findings() {
         title="Findings"
         subtitle="Findings are raised by deterministic inspection of prompts and model responses."
         actions={
-          <select
-            value={severity}
-            onChange={(e) => setSeverity(e.target.value)}
-            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
-          >
-            {["ALL", "critical", "high", "medium", "low", "info"].map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2">
+            <select
+              value={severity}
+              onChange={(e) => setSeverity(e.target.value)}
+              className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
+            >
+              {["ALL", "critical", "high", "medium", "low", "info"].map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+            <ExportRecords defaultDataset="findings" />
+          </div>
         }
       />
       <DataTable

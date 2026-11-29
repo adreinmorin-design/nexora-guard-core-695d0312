@@ -28,6 +28,9 @@ sent to a model provider or remote tool.
   SDK apps, governed by the same pipeline. See
   [`docs/openai-compatible.md`](docs/openai-compatible.md).
 - Security fixtures, findings, request history, cost and audit views.
+- Read-only, tenant-scoped CSV/NDJSON export of requests, findings, audit,
+  governance hash-chain and execution records from the console or
+  `GET /api/export`. See [`docs/audit-export.md`](docs/audit-export.md).
 - Solo, Team and Enterprise plan records with server-enforced resource limits.
 
 ## Plans
