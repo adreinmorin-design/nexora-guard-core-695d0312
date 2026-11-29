@@ -149,5 +149,25 @@ test("deploy passes the public Supabase config to the Worker runtime", () => {
   const deploy = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
   assert.match(deploy, /--var "SUPABASE_URL:\$RUNTIME_SUPABASE_URL"/);
   assert.match(deploy, /--var "SUPABASE_PUBLISHABLE_KEY:\$RUNTIME_SUPABASE_PUBLISHABLE_KEY"/);
-  assert.doesNotMatch(deploy, /SERVICE_ROLE_KEY:/);
+  // Server secrets must never be passed as plain Worker vars or build-time VITE_ values.
+  for (const line of deploy.split("\n").filter((l) => l.includes("--var"))) {
+    assert.doesNotMatch(line, /SERVICE_ROLE|API_KEY|WEBHOOK|SECRET/);
+  }
+  assert.doesNotMatch(deploy, /VITE_[A-Z_]*(SERVICE_ROLE|API_KEY|SECRET)/);
+});
+
+test("deploy syncs server secrets from GitHub without exposing them and keeps dashboard vars", () => {
+  const deploy = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
+  assert.match(deploy, /--var "NEXORA_ENVIRONMENT:production" \\\n\s+--keep-vars\n/);
+  assert.match(deploy, /wrangler@4\.164\.0 secret bulk "\$file" --name nexora-guard/);
+  for (const name of ["SUPABASE_SERVICE_ROLE_KEY", "GOOGLE_AI_API_KEY", "ANTHROPIC_API_KEY"]) {
+    // Each value comes only from a GitHub secret into a SYNC_ env var.
+    assert.match(deploy, new RegExp(`SYNC_${name}: \\$\\{\\{ secrets\\.${name} \\}\\}`));
+    assert.doesNotMatch(deploy, new RegExp(`\\$SYNC_${name}`));
+  }
+  // Only non-empty secrets are sent, the temp file is private and removed, values are not printed.
+  assert.match(deploy, /select\(\.value != ""\)/);
+  assert.match(deploy, /umask 077/);
+  assert.match(deploy, /trap 'rm -f "\$file"' EXIT/);
+  assert.doesNotMatch(deploy, /cat "\$file"/);
 });

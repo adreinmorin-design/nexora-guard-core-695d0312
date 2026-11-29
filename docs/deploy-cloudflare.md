@@ -31,6 +31,16 @@ smoke workflow both pass against it.
   names (never values) and captures its runtime logs during one forged agent
   request, to tell a missing-config failure apart from a credential rejection.
 
+- Server secrets can be stored as GitHub Actions secrets: on every deploy,
+  `deploy.yml` copies the non-empty ones onto the Worker as Secrets with
+  `wrangler secret bulk`. Supported names: `SUPABASE_SERVICE_ROLE_KEY`,
+  `GOOGLE_AI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+  `PROVIDER_ALLOWED_ORIGINS`, `MCP_ALLOWED_ORIGINS`, `SLACK_WEBHOOK_URL`. Values
+  are never printed; secrets not set in GitHub are left unchanged on the Worker.
+- Deploys use `--keep-vars`. A key added in the Cloudflare dashboard as a plain
+  **Text** variable is no longer removed by the next deploy, but provider keys
+  should still be added as type **Secret**.
+
 ## GitHub configuration (repository owner)
 
 Repository variables (Settings → Secrets and variables → Actions → Variables):

@@ -274,3 +274,9 @@ schema changes, subscription overrides or backend cutover were performed.
   gate and allowlisted evidence projection are unchanged. `ai` and `@ai-sdk/openai` were removed.
   Unit tests 17/17 (fetch faked); **IMPLEMENTED**, not deployed; a live Gemini summary is
   **NOT_VERIFIED**.
+- Provider key loss on redeploy (2026-11-29): Gemini requests reached Google at 05:32 and
+  05:35Z, but after the 05:47Z redeploy the Worker had no `GOOGLE_AI_API_KEY`. Diagnostics run
+  `46231176680` lists only `SUPABASE_SERVICE_ROLE_KEY`. Most likely the key was a dashboard
+  Text variable, which the deploy's `--var` set replaced. `deploy.yml` now passes `--keep-vars`
+  and can sync server secrets from GitHub Actions secrets (`wrangler secret bulk`, non-empty
+  only, never printed).
