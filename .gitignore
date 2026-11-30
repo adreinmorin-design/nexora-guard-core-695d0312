@@ -41,3 +41,6 @@ dist-ssr
 
 # UI audit output (scripts/ui-audit.mjs)
 /ui-audit/
+
+# Release announcement drafts (scripts/release-announcement.mjs)
+/release-announcement.md
