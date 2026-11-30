@@ -1530,3 +1530,55 @@ test("a DRAFT model is not executable: it is excluded from the executable regist
     await db.close();
   }
 });
+
+test("control-plane select lists resolve against the schema; ambiguous embeds name their FK", async () => {
+  // Node strips types from this dependency-free module.
+  const { CONTROL_PLANE_SELECT } = await import("../src/lib/nexora/control-plane-columns.ts");
+  const db = await migratedDb();
+  try {
+    const fks = async (from, to) =>
+      (
+        await db.query(
+          `SELECT conname FROM pg_constraint WHERE contype='f'
+            AND ((conrelid=$1::regclass AND confrelid=$2::regclass)
+              OR (conrelid=$2::regclass AND confrelid=$1::regclass))`,
+          [`public.${from}`, `public.${to}`],
+        )
+      ).rows.map((r) => r.conname);
+    const columnsOf = async (table) =>
+      (
+        await db.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1",
+          [table],
+        )
+      ).rows.map((r) => r.column_name);
+
+    // Regression: the agent-tools page failed because agents(name) is ambiguous.
+    assert.equal((await fks("agent_capabilities", "agents")).length, 2);
+
+    for (const [module, spec] of Object.entries(CONTROL_PLANE_SELECT)) {
+      const cols = await columnsOf(spec.table);
+      assert.ok(cols.length > 0, `${module}: table ${spec.table} exists`);
+      assert.ok(cols.includes("org_id"), `${module}: tenant-scoped by org_id`);
+      assert.ok(cols.includes("created_at"), `${module}: ordered by created_at`);
+      const embeds = [...spec.columns.matchAll(/(\w+)(?:!(\w+))?\(([^)]*)\)/g)];
+      const plain = spec.columns
+        .replace(/\w+(?:!\w+)?\([^)]*\)/g, "")
+        .split(",")
+        .filter(Boolean);
+      for (const c of plain) assert.ok(cols.includes(c), `${module}: ${spec.table}.${c} exists`);
+      for (const [, ref, hint, inner] of embeds) {
+        const rels = await fks(spec.table, ref);
+        if (hint) {
+          assert.ok(rels.includes(hint), `${module}: FK ${hint} links ${spec.table} and ${ref}`);
+        } else {
+          assert.equal(rels.length, 1, `${module}: ${spec.table} -> ${ref} must be unambiguous`);
+        }
+        const refCols = await columnsOf(ref);
+        for (const c of inner.split(",")) assert.ok(refCols.includes(c), `${ref}.${c} exists`);
+      }
+    }
+  } finally {
+    await db.close();
+  }
+});
