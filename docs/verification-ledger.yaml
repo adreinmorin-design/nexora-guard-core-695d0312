@@ -762,7 +762,7 @@ verification_session_2026_11_25:
       - "Navigation: 7 core links plus 24 under 'Advanced'; generic module template on 11 /module pages; duplicates (Integrations vs Providers, Threats vs Findings, Security tests vs Attack simulation)."
       - "Titles 'Ai Discovery' and 'Mcp Gateway'; raw enum text (NOT_CONFIGURED, CONFIGURED) in tables; empty states without a next action."
   default_gemini_models:
-    status: IMPLEMENTED
+    status: DEPLOYED
     verification_status: NOT_VERIFIED
     migration: supabase/migrations/20261130000200_default_gemini_models.sql
     scope: "private.nexora_seed_default_models(org, provider) inserts google/gemini-flash-lite-latest (Gemini Flash-Lite (latest), standard, 1M context, 0.000100/0.000400 per 1k) and google/gemini-flash-latest (Gemini Flash (latest), standard, 1M context, 0.000300/0.002500 per 1k), the values of the owner org's live rows; active when the Google provider row is active, else draft; ON CONFLICT (org_id, model_key) DO NOTHING. AFTER INSERT trigger on providers WHEN vendor='google' (new orgs); idempotent backfill over existing Google provider rows; relabels draft google/gemini-2.5-flash rows from '(not configured)' to '(retired)'. Functions SECURITY DEFINER, search_path '', not executable by anon/authenticated. catalog.ts no longer seeds gemini-2.5-flash. No OpenAI/Anthropic model activated; the pipeline still checks model status, provider status and providerReadiness before reservation and dispatch."
@@ -772,7 +772,8 @@ verification_session_2026_11_25:
       - "PGlite negative: a DRAFT google/gemini-2.5-flash row is visible to members but excluded from the executable set (model active AND provider active); suspending the provider empties the set."
       - "tests/gateway.test.mjs: draft model, suspended provider and keyless provider (NOT_CONFIGURED) each give BLOCK with 0 provider calls, 0 reservations, 0 settlements. tests/providers.test.mjs: SEED_MODELS has no key the trigger inserts and no retired model."
       - "Mutation check: disabling the trigger failed all three new PGlite tests; migration restored."
-    blocker: "Not applied. The owner will apply 20261130000200_default_gemini_models.sql to Nexora Guard. Live proof: a new signup's Playground lists Gemini Flash-Lite and a governed request completes."
+    live_apply: "Applied to Nexora Guard (pivwdmtcfzanrcbpkdqn) on 2026-11-30 via the Supabase connector (apply_migration, 29 migrations recorded). Read-only SQL afterwards: both orgs (Gmail Organization, Icloud Organization) have google/gemini-flash-lite-latest and google/gemini-flash-latest active and google/gemini-2.5-flash relabelled '(retired)' and still draft; the owner org's existing rows were unchanged; has_function_privilege for anon and authenticated on private.nexora_seed_default_models is false."
+    blocker: "Live proof outstanding: a brand-new signup (trigger path) gets the models, and a governed request completes from the new org's Playground."
   agent_tools_module_fix:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED

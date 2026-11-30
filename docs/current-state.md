@@ -337,8 +337,10 @@ schema changes, subscription overrides or backend cutover were performed.
   is activated. The gateway still requires an active model, an active provider and a server key at
   dispatch. PGlite tests: new org gets both active models, backfill idempotent, DRAFT not
   executable; gateway tests: draft model, suspended provider and keyless provider are blocked
-  with no reservation and no provider call. The owner will apply the migration live.
-  **IMPLEMENTED**, not applied, **NOT_VERIFIED**.
+  with no reservation and no provider call. Applied live on 2026-11-30 via the Supabase connector;
+  read-only SQL confirms both existing orgs now have both models active, the retired row relabelled,
+  and the seed function not executable by anon/authenticated. **DEPLOYED** (database),
+  **NOT_VERIFIED** until a new signup runs a governed request.
 - Agent capabilities page (2026-11-30): root cause of the `/module/agent-tools` error is an
   ambiguous PostgREST embed. `agent_capabilities` has two foreign keys to `agents`
   (`agent_capabilities_agent_id_fkey` and `agent_capabilities_org_agent_fk`, both present live),

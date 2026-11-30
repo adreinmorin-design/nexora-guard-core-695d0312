@@ -1,8 +1,7 @@
 -- Default executable Gemini models for every organization.
 --
--- LIVE APPLY: the repository owner will apply this migration to the live
--- Nexora Guard database (pivwdmtcfzanrcbpkdqn) themselves. This change does
--- not apply it.
+-- LIVE APPLY: applied to the live Nexora Guard database
+-- (pivwdmtcfzanrcbpkdqn) on 2026-11-30 via the Supabase connector.
 --
 -- Problem (signed-in UI audit, 2026-11-30): a brand-new organization had no
 -- executable model. The bootstrap catalog (src/lib/nexora/catalog.ts) seeded
