@@ -321,3 +321,20 @@ test("native base URL override outside the allowlist is rejected without fetch",
   });
   assert.equal(calls.length, 0);
 });
+
+test("bootstrap seed catalog leaves Gemini defaults to the database and drops the retired model", async () => {
+  const { SEED_MODELS, SEED_PROVIDERS } = await import("../src/lib/nexora/catalog.ts");
+  const keys = SEED_MODELS.map((m) => m.model_key);
+  // The provider-insert trigger (migration 20261130000200) registers these; a
+  // duplicate in SEED_MODELS would make ensureWorkspace fail on (org_id, model_key).
+  assert.ok(!keys.includes("google/gemini-flash-lite-latest"));
+  assert.ok(!keys.includes("google/gemini-flash-latest"));
+  assert.ok(!keys.includes("google/gemini-2.5-flash"), "retired upstream; not seeded");
+  assert.ok(
+    SEED_PROVIDERS.some((p) => p.vendor === "google"),
+    "Google provider row is seeded",
+  );
+  // Every seeded model belongs to a seeded provider.
+  const vendors = new Set(SEED_PROVIDERS.map((p) => p.vendor));
+  for (const m of SEED_MODELS) assert.ok(vendors.has(m.vendor), m.model_key);
+});

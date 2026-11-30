@@ -24,6 +24,14 @@ export const SEED_PROVIDERS = [
 /** Default model for new traffic: the lowest-cost supported OpenAI model. */
 export const DEFAULT_MODEL_KEY = "openai/gpt-4.1-mini";
 
+/**
+ * Models inserted by ensureWorkspace. Google models are NOT listed here: the
+ * database registers google/gemini-flash-lite-latest and
+ * google/gemini-flash-latest whenever a Google provider row is inserted
+ * (migration 20261130000200_default_gemini_models.sql), so listing them here
+ * would collide on (org_id, model_key). The retired google/gemini-2.5-flash is
+ * no longer seeded.
+ */
 export const SEED_MODELS: Array<{
   vendor: string;
   model_key: string;
@@ -63,16 +71,6 @@ export const SEED_MODELS: Array<{
     output_cost_per_1k: 0.008,
     classification: "frontier",
     status: "active",
-  },
-  {
-    vendor: "google",
-    model_key: "google/gemini-2.5-flash",
-    display_name: "Gemini 2.5 Flash (not configured)",
-    context_window: 1000000,
-    input_cost_per_1k: 0.0003,
-    output_cost_per_1k: 0.0025,
-    classification: "standard",
-    status: "draft",
   },
 ];
 

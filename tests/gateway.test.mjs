@@ -725,3 +725,30 @@ test("decideAndExecute: approved scope that no longer matches the model never di
     },
   );
 });
+
+for (const [label, model] of [
+  ["draft model", { status: "draft" }],
+  ["suspended provider", { provider_status: "suspended" }],
+  ["active model without a server credential", { provider_credential_state: "NOT_CONFIGURED" }],
+]) {
+  test(`${label} is blocked before reservation and provider dispatch`, async () => {
+    const f = fixture({
+      getModel: async () => ({
+        model_key: "google/gemini-2.5-flash",
+        classification: "standard",
+        status: "active",
+        provider_status: "active",
+        provider_vendor: "google",
+        provider_credential_state: "CONFIGURED",
+        input_cost_per_1k: 0.0003,
+        output_cost_per_1k: 0.0025,
+        ...model,
+      }),
+    });
+    const result = await f.run({ modelKey: "google/gemini-2.5-flash" });
+    assert.equal(result.decision, "BLOCK");
+    assert.equal(f.calls.length, 0, "provider never invoked");
+    assert.equal(f.reserveCalls.length, 0, "no budget reservation");
+    assert.equal(f.settled, 0);
+  });
+}
