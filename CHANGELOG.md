@@ -56,6 +56,8 @@ and current Google Gemini models for new organizations.
 
 - **The Agent capabilities page loads again.** Administrators no longer see "Module data could not
   be loaded" on the agent tools page.
+- **The Playground starts on the fastest model.** It now preselects the lowest-cost ready model
+  (Gemini Flash-Lite on a new organization) instead of the first one alphabetically.
 - **Retired Gemini model no longer offered.** `gemini-2.5-flash` is no longer added to new
   organizations, and existing entries are labelled "(retired)".
 
