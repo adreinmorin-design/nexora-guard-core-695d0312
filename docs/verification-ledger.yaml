@@ -736,3 +736,12 @@ verification_session_2026_11_25:
       - "tests/auth-runtime.test.mjs: 'Database error saving new user' maps to the generic signup message; other messages unchanged."
       - "Concurrency is not exercised: PGlite has a single connection. The advisory-lock serialization is reasoned, not tested."
     blocker: "Applied to Nexora Guard 2026-11-30 (see migration_applied_live); trigger enforcement in production is in place but not yet exercised end to end. Live proof needs: an alias signup through /auth/v1/signup refused with HTTP 500 'Database error saving new user', a distinct mailbox accepted, and the /auth page showing the mapped message. The Live Tenant Isolation Proof now requires two distinct real mailboxes (email_a, email_b inputs)."
+  ui_audit:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Read-only signed-in UI audit (docs/ui-audit.md): .github/workflows/ui-audit.yml (workflow_dispatch, contents: read, secrets E2E_EMAIL/E2E_PASSWORD, target vars.NEXORA_HOST or the host input) runs scripts/ui-audit.mjs with Playwright 1.63.0 Chromium installed in a temp dir. It signs in through the /auth form, visits /overview, every AppShell nav link and any authenticated route file not in the nav (flagged unlinked), and records final URL, HTTP status, console errors, uncaught exceptions, failed requests, error-boundary, placeholder and empty-state text, h1 and load time, with full-page 1440x900 screenshots plus 390x844 /overview and sidebar captures. Writes ui-audit/report.json and report.md; exits 1 on any uncaught exception or error boundary. Navigation only; the sole form submitted is sign-in."
+    evidence:
+      - "Local strict build served by wrangler 4.164.0 (workerd) on 127.0.0.1:8787, --skip-login: 37 pages audited (6 public OK, 31 nav routes redirected to /auth), 38 screenshots, report.md and report.json written, exit 0. 0 unlinked authenticated routes; all 31 nav links have a route file."
+      - "Local sign-in negative path with a non-existent account: Supabase unreachable from the sandbox, the /auth alert 'Failed to fetch' was recorded, no pages audited, exit 1; neither credential appears in report.json."
+      - "actionlint clean on .github/workflows/ui-audit.yml."
+    blocker: "Not run against the deployed console. Needs repository secrets E2E_EMAIL and E2E_PASSWORD for a dedicated audit account, the NEXORA_HOST variable (or host input), and a manual dispatch of the UI Audit workflow."

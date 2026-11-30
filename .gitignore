@@ -38,3 +38,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# UI audit output (scripts/ui-audit.mjs)
+/ui-audit/
