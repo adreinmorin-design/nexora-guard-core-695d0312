@@ -419,8 +419,85 @@ test("api.agent: genuine credential is admitted (harness control for the 403 abo
 });
 
 // ---------------------------------------------------------------------------
-// Console navigation consistency
+// /auth "next" redirect allowlist and console navigation consistency
 // ---------------------------------------------------------------------------
+
+const { safeNextPath, CONSOLE_ROUTE_PREFIXES, DEFAULT_NEXT } =
+  await import("../src/lib/safe-next.ts");
+
+test("auth next: same-origin console paths are honoured, including plain /connect-agent", () => {
+  for (const path of [
+    "/overview",
+    "/connect-agent",
+    "/connect-agent?code=ABCDEF0123",
+    "/admin/billing?plan=team",
+    "/email",
+    "/integrations",
+    "/module/agent-tools",
+    "/module/security-tests",
+    "/gateway/requests?actor=agent",
+    "/gateway/models",
+    "/governance/policies",
+    "/security/findings",
+    "/observability/usage",
+    "/execution-control",
+    "/audit#latest",
+  ]) {
+    assert.equal(safeNextPath(path), path, path);
+  }
+  // Dot segments are normalized before the prefix check.
+  assert.equal(safeNextPath("/module/../overview"), "/overview");
+});
+
+test("auth next: open-redirect and non-console targets fall back to /overview", () => {
+  for (const value of [
+    undefined,
+    null,
+    42,
+    { next: "/overview" },
+    "",
+    "overview",
+    "//evil.example",
+    "//evil.example/overview",
+    "/\\evil.example",
+    "/\\/evil.example",
+    "\\\\evil.example",
+    "https://evil.example/overview",
+    "http:/overview",
+    "javascript:alert(1)",
+    "JavaScript:alert(1)//overview",
+    "data:text/html,hi",
+    "/\t/evil.example",
+    "/overview\n",
+    " /overview",
+    "/overview evil",
+    "/%2F%2Fevil.example",
+    "/overview/..//evil.example",
+    "/module/../../..//evil.example",
+    "/",
+    "/auth",
+    "/auth?next=/overview",
+    "/pricing",
+    "/api/export",
+    "/api/agent",
+    "/v1/models",
+    "/overviewx",
+    "/administrator",
+    "/_serverFn/abc",
+    `/overview?${"a".repeat(3000)}`,
+  ]) {
+    assert.equal(safeNextPath(value), DEFAULT_NEXT, JSON.stringify(value));
+  }
+});
+
+test("auth next: every console prefix is served by an authenticated route file and vice versa", async () => {
+  const { readdirSync } = await import("node:fs");
+  const files = readdirSync("src/routes/_authenticated").filter(
+    (f) => f.endsWith(".tsx") && f !== "route.tsx",
+  );
+  const tops = new Set(files.map((f) => `/${f.replace(/\.tsx$/, "").split(".")[0]}`));
+  assert.deepEqual([...CONSOLE_ROUTE_PREFIXES].sort(), [...tops].sort());
+});
 
 test("console nav: grouped, admin group flagged, every link and folded route resolves", async () => {
   const { readFileSync, readdirSync } = await import("node:fs");
@@ -458,6 +535,8 @@ test("console nav: grouped, admin group flagged, every link and folded route res
   }
   // Every static console page is either linked or folded into a section.
   for (const p of statics) assert.ok(all.includes(p), `${p} is reachable from the nav`);
+  // Every console route is a valid post-sign-in target.
+  for (const p of all) assert.equal(safeNextPath(p), p);
 });
 
 test("console nav: Admin group is shown only to admin roles; section routes keep the item active", async () => {
