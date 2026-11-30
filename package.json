@@ -1,5 +1,6 @@
 {
   "name": "tanstack_start_ts",
+  "version": "2.1.0",
   "private": true,
   "sideEffects": false,
   "type": "module",
@@ -28,7 +29,9 @@
     "test:openai": "node --import ./tests/resolve-ts.mjs --test tests/openai-compat.test.mjs",
     "test:export": "node --import ./tests/resolve-ts.mjs --test tests/audit-export.test.mjs",
     "test:failure-summary": "node --import ./tests/resolve-ts.mjs --test tests/failure-summary.test.mjs",
-    "test:config": "node --import ./tests/resolve-ts.mjs --test tests/public-config.test.mjs"
+    "test:config": "node --import ./tests/resolve-ts.mjs --test tests/public-config.test.mjs",
+    "test:release": "node --test tests/release.test.mjs",
+    "release:announce": "node scripts/release-announcement.mjs"
   },
   "overrides": {
     "rolldown": "1.2.19",

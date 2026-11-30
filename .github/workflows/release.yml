@@ -1,0 +1,197 @@
+name: Release
+
+# Manual release of a version that is already on main. See docs/releasing.md.
+#
+# The version bump and the CHANGELOG section are made in a normal pull request. This workflow
+# never commits: it checks that the head of main is ready (package.json version, a dated
+# CHANGELOG section, a newer version than the latest vX.Y.Z tag, the tag and release not
+# existing yet, CI green on that exact commit), then creates the tag vX.Y.Z on that commit and
+# the GitHub Release in one API call. The release body is the CHANGELOG section followed by
+# GitHub's generated notes. LinkedIn, X and newsletter drafts are attached as
+# release-announcement.md and the LinkedIn draft is added to the job summary. Nothing is posted
+# to any social site.
+#
+# Because it only tags an existing main commit, this works the same with or without branch
+# protection on main.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, X.Y.Z without a leading v (must match package.json on main)"
+        required: true
+        type: string
+      dry_run:
+        description: "Run every check and build the drafts, but create no tag or release"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the tag, the release and its asset
+      actions: read # confirm the CI workflow passed on the release commit
+    env:
+      VERSION: ${{ inputs.version }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Validate version input
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::version must be X.Y.Z without a leading v (got '$VERSION')"
+            exit 1
+          fi
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - name: Resolve release commit
+        id: head
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Release commit (main HEAD): $sha"
+
+      - name: Check package.json, CHANGELOG and existing tags
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release-announcement.mjs --preflight "$VERSION" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check the tag and release do not exist on GitHub
+        shell: bash
+        run: |
+          set -euo pipefail
+          existing="$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq "[.[] | select(.ref == \"refs/tags/$TAG\")] | length")"
+          if [ "$existing" != "0" ]; then
+            echo "::error::Tag $TAG already exists."
+            exit 1
+          fi
+          if out="$(gh api "repos/$REPO/releases/tags/$TAG" 2>&1)"; then
+            echo "::error::A release for $TAG already exists."
+            exit 1
+          elif ! grep -q "HTTP 404" <<<"$out"; then
+            echo "::error::Could not check for an existing release: $out"
+            exit 1
+          fi
+
+      - name: Check CI passed on the release commit
+        shell: bash
+        env:
+          SHA: ${{ steps.head.outputs.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&per_page=50" \
+            --jq '[.workflow_runs[] | {id, status, conclusion}]')"
+          passed="$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")"
+          if [ "$passed" = "0" ]; then
+            echo "::error::No successful CI run on main for $SHA. Runs found: $runs"
+            exit 1
+          fi
+          echo "CI passed on $SHA."
+
+      - name: Build release notes and announcement drafts
+        shell: bash
+        env:
+          NEXORA_HOST: ${{ vars.NEXORA_HOST }}
+        run: |
+          set -euo pipefail
+          node scripts/release-announcement.mjs --section "$VERSION" > "$RUNNER_TEMP/release-body.md"
+          node scripts/release-announcement.mjs "$VERSION" \
+            --out "$RUNNER_TEMP/release-announcement.md" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the drafts as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-announcement-${{ inputs.version }}
+          path: ${{ runner.temp }}/release-announcement.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create tag and GitHub Release
+        if: ${{ !inputs.dry_run }}
+        id: release
+        shell: bash
+        env:
+          SHA: ${{ steps.head.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # One call creates the tag on the checked commit and the release, so a failure cannot
+          # leave a tag without a release. GitHub appends its generated notes to the body.
+          release="$(jq -n \
+            --arg tag "$TAG" --arg sha "$SHA" --arg name "v$VERSION" \
+            --rawfile body "$RUNNER_TEMP/release-body.md" \
+            '{tag_name: $tag, target_commitish: $sha, name: $name, body: $body,
+              generate_release_notes: true, draft: false, prerelease: false, make_latest: "true"}' \
+            | gh api --method POST "repos/$REPO/releases" --input -)"
+          tagged="$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha')"
+          if [ "$tagged" != "$SHA" ]; then
+            echo "::error::$TAG points to $tagged, expected $SHA. Inspect the release before publishing anything."
+            exit 1
+          fi
+          upload_url="$(jq -r '.upload_url' <<<"$release")"
+          echo "upload_url=${upload_url%%\{*}" >> "$GITHUB_OUTPUT"
+          echo "html_url=$(jq -r '.html_url' <<<"$release")" >> "$GITHUB_OUTPUT"
+
+      - name: Attach announcement drafts to the release
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          UPLOAD_URL: ${{ steps.release.outputs.upload_url }}
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: text/markdown" \
+            --data-binary "@$RUNNER_TEMP/release-announcement.md" \
+            "$UPLOAD_URL?name=release-announcement.md" > /dev/null
+
+      - name: Summary
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SHA: ${{ steps.head.outputs.sha }}
+          LATEST_TAG: ${{ steps.preflight.outputs.latest_tag }}
+          HTML_URL: ${{ steps.release.outputs.html_url }}
+        run: |
+          {
+            echo "## Release $TAG"
+            echo ""
+            echo "- Commit: \`${SHA:-unresolved}\`"
+            echo "- Previous release tag: \`${LATEST_TAG:-none}\`"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- Dry run: no tag or release was created."
+            elif [ -n "${HTML_URL:-}" ]; then
+              echo "- Release: $HTML_URL"
+            else
+              echo "- No release was created."
+            fi
+            echo "- Social drafts are never posted automatically."
+          } >> "$GITHUB_STEP_SUMMARY"

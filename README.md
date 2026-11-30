@@ -161,6 +161,17 @@ The database test runs every repository migration in PGlite. It does not
 replace live authentication, provider, Paddle sandbox, concurrency or browser
 end-to-end testing.
 
+## Releases
+
+Live site: <https://nexora-guard.adreinmorin.workers.dev>
+
+NEXORA uses semantic versioning from 2.1.0. The version lives in `package.json`, notable changes
+in [`CHANGELOG.md`](CHANGELOG.md), and each release is a `vX.Y.Z` tag with a GitHub Release.
+Add a line under `[Unreleased]` in every PR. To ship, merge a PR that sets the version and dates
+the changelog section, then run **Actions → Release** with that version. The workflow tags `main`,
+publishes the release and attaches LinkedIn, X and newsletter drafts (never posted automatically).
+See [`docs/releasing.md`](docs/releasing.md).
+
 ## Deployment order
 
 1. Apply every migration in `supabase/migrations`.

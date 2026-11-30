@@ -364,3 +364,11 @@ schema changes, subscription overrides or backend cutover were performed.
   pages (6 public OK, 32 console routes and folded routes redirected to `/auth`, 0 errors). A
   signed-in render was only possible with mocked Supabase and server-function responses (the
   sandbox cannot reach Supabase), so it shows layout, not data. **IMPLEMENTED**, not deployed.
+- Release process (2026-11-30): versions follow semver from 2.1.0 (`package.json` `version`,
+  `CHANGELOG.md`). A PR sets the version and dates the changelog section; the manual **Release**
+  workflow (`.github/workflows/release.yml`) then checks the head of `main` (version, dated section,
+  newer than the latest `vX.Y.Z` tag with `v2.0` counted as 2.0.0, tag absent, CI green on that
+  commit), creates tag `vX.Y.Z` and the GitHub Release in one call, and attaches LinkedIn, X and
+  newsletter drafts from `scripts/release-announcement.mjs`. It never commits and never posts to
+  social sites, so it keeps working if `main` protection is enabled. See `docs/releasing.md`.
+  Tests 16/16. **IMPLEMENTED**, not yet run on GitHub (**NOT_VERIFIED**).

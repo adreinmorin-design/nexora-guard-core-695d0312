@@ -1,0 +1,106 @@
+# Changelog
+
+All notable changes to NEXORA are recorded here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions from 2.1.0 onwards follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). See [`docs/releasing.md`](docs/releasing.md)
+for how releases are cut.
+
+Each entry starts with a bold, customer-facing headline. The release announcement script uses
+those headlines as highlights, in the order Added, Security, Changed, Fixed. End an entry with
+`<!-- not-for-announcement -->` to keep it out of the social drafts.
+
+## [Unreleased]
+
+## [2.1.0] - 2026-11-30
+
+A simpler console and an easier start: clearer navigation, a single page for connecting your apps,
+and current Google Gemini models for new organizations.
+
+### Added
+
+- **Connect your apps from one Integrations & API page.** Copy-paste curl, Python and Node examples
+  for the governed OpenAI-compatible `/v1` endpoint (`/v1/chat/completions` and `/v1/models`), the
+  agent API and audit export, alongside the status of your provider credentials. Slack and SIEM
+  integrations are listed as coming soon.
+- **New organizations start with current Google Gemini models.** Gemini Flash-Lite (latest) and
+  Gemini Flash (latest) are registered automatically for every organization with Google enabled.
+  Existing organizations were backfilled without changing any model you had already configured.
+  Every request is still checked for an active model, an active provider and a configured key
+  before it is sent.
+- **Read-only signed-in UI audit.** A manual workflow signs in to the console, opens every page and
+  reports errors, placeholders and screenshots without changing any data. Its first run against
+  the live console loaded all 37 signed-in pages with no errors. <!-- not-for-announcement -->
+
+### Security
+
+- **One account per email address, on every sign-up path.** An address is refused when it matches
+  an existing account after normalization: letter case, `+tag` aliases and Gmail address variants
+  are treated as the same mailbox. The sign-up page shows a neutral message that
+  does not reveal whether an account exists.
+- **Deep links now survive sign-in, safely.** After signing in you return to the console page you
+  originally opened. Only same-site console paths are accepted; external sites, API paths and
+  encoded redirect tricks fall back to Overview.
+
+### Changed
+
+- **Simpler navigation in five clear groups.** Console pages are grouped into Monitor, Build,
+  Govern, Insights and Admin, replacing a long list of links. The Admin group is shown only to
+  administrators; server-side permission checks are unchanged. Duplicate pages were merged and
+  their old addresses redirect, so existing bookmarks keep working.
+- **Clear upgrade prompts on plan-gated pages.** Pages that are not included in your plan now show
+  an upgrade prompt instead of an error.
+- **A more consistent console.** Shared page headers, status badges, sentence-case titles, and
+  loading, error and empty states that point to a next step.
+
+### Fixed
+
+- **The Agent capabilities page loads again.** Administrators no longer see "Module data could not
+  be loaded" on the agent tools page.
+- **Retired Gemini model no longer offered.** `gemini-2.5-flash` is no longer added to new
+  organizations, and existing entries are labelled "(retired)".
+
+## [2.0.0] - 2026-11-29
+
+Published as the hand-made release tag `v2.0` ("Patch and feature buff"). Recorded here as 2.0.0,
+the baseline for semantic versioning.
+
+### Added
+
+- **Governed OpenAI-compatible endpoint.** `POST /v1/chat/completions` and `GET /v1/models` let
+  existing OpenAI SDK apps point their base URL at NEXORA and pass through the same policy, data
+  protection, budget and audit pipeline as the native agent API.
+- **Governance record export.** Administrators can export requests, findings, audit, governance
+  hash-chain and execution records as CSV or NDJSON from the console, and agents with the
+  `audit:export` capability can use `GET /api/export`. Every export is tenant-scoped and audited.
+- **AI failure summaries powered by Google Gemini.** Administrators can ask for a plain-language
+  summary of a failed request. It sees only a limited view of the evidence, and its advice cannot
+  change any governance decision.
+- **Cloudflare Workers deployment** from `main` after CI passes, with server secrets kept
+  server-side.
+- **Operational alerts and email.** Critical Slack alerts and private IMAP/SMTP mail integration.
+- **Billing groundwork.** Updated Solo, Team and Enterprise pricing and the legal policies needed
+  for paid plans.
+
+### Security
+
+- **Row-level security hardening** with database, MCP, pipeline, provider and route enforcement
+  tests.
+- **Invalid sessions fail closed**, unauthenticated API calls return 401, and approval tokens are
+  hidden.
+- **Dependency advisories resolved** and CI restored to green.
+
+### Fixed
+
+- **Organization bootstrap** no longer deadlocks or fails on first sign-in.
+- **Failed provider calls** no longer appear as completed.
+- **Provider request evidence** is recorded across failure paths.
+
+## [1.0.0] - 2026-09-20
+
+Published as the hand-made release tag `Nexora-Guard` ("V.1.0.0.0"). Initial release of the NEXORA
+AI governance and execution-control platform.
+
+[Unreleased]: https://github.com/adreinmorin-design/nexora-guard-core-695d0312/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/adreinmorin-design/nexora-guard-core-695d0312/compare/v2.0...v2.1.0
+[2.0.0]: https://github.com/adreinmorin-design/nexora-guard-core-695d0312/compare/Nexora-Guard...v2.0
+[1.0.0]: https://github.com/adreinmorin-design/nexora-guard-core-695d0312/releases/tag/Nexora-Guard
