@@ -317,5 +317,48 @@ schema changes, subscription overrides or backend cutover were performed.
   unlinked authenticated route. For each page it records status, errors, placeholders and empty
   states, and takes a screenshot. It only navigates and is read-only. See `docs/ui-audit.md`.
   A local `--skip-login` run against a strict build covered 37 pages: 6 public pages OK and 31
-  console routes redirected to `/auth`. **IMPLEMENTED**; not yet run against the deployed console
-  (**NOT_VERIFIED**).
+  console routes redirected to `/auth`. Live run `46506176342` (below) is **RUNTIME_VERIFIED**
+  for "pages load signed-in, 0 errors".
+- UI audit live run `46506176342` (2026-11-30, `https://nexora-guard.adreinmorin.workers.dev`,
+  a new account in its own org on a Team trial): sign-in OK, 37 pages, 35 OK, 0 ERROR, 1
+  PLACEHOLDER (`/module/integrations`, raw `NOT_CONFIGURED`), 1 REDIRECT (`/auth` to `/overview`
+  when signed in). **RUNTIME_VERIFIED** for "pages load signed-in, 0 errors". Findings: the
+  Playground model list was empty on a new org (no executable model seeded); `/module/agent-tools`
+  showed "Module data could not be loaded"; 31 nav links (7 core + 24 under "Advanced") with
+  duplicate and thin pages; title casing such as "Ai Discovery" and "Mcp Gateway"; raw enum text
+  in tables. Each is addressed below; none of the fixes is deployed yet.
+- Default Gemini models (2026-11-30): migration `20261130000200_default_gemini_models.sql`
+  registers `google/gemini-flash-lite-latest` ($0.0001/$0.0004 per 1k) and
+  `google/gemini-flash-latest` ($0.0003/$0.0025 per 1k), the owner org's live rows, as active
+  for every Google provider row: an `AFTER INSERT` trigger on `providers` covers new orgs, and an
+  idempotent backfill (`ON CONFLICT DO NOTHING`, never overriding an existing row) covers existing
+  ones. A suspended provider gets the rows as draft. Old `gemini-2.5-flash` draft rows are
+  relabelled "(retired)"; the bootstrap catalog no longer seeds it. No OpenAI or Anthropic model
+  is activated. The gateway still requires an active model, an active provider and a server key at
+  dispatch. PGlite tests: new org gets both active models, backfill idempotent, DRAFT not
+  executable; gateway tests: draft model, suspended provider and keyless provider are blocked
+  with no reservation and no provider call. The owner will apply the migration live.
+  **IMPLEMENTED**, not applied, **NOT_VERIFIED**.
+- Agent capabilities page (2026-11-30): root cause of the `/module/agent-tools` error is an
+  ambiguous PostgREST embed. `agent_capabilities` has two foreign keys to `agents`
+  (`agent_capabilities_agent_id_fkey` and `agent_capabilities_org_agent_fk`, both present live),
+  so `agents(name)` fails with PGRST201. The select now names
+  `agents!agent_capabilities_agent_id_fkey(name)`; a PGlite test checks every module select list
+  and embed against the schema. Plan-gated modules (MCP gateway, security tests, attack
+  simulation, AI discovery) return a structured "locked" verdict and the page shows an upgrade
+  prompt; mutations still throw through `requireOrgEntitlement`. **IMPLEMENTED**, not deployed.
+- Console navigation and polish (2026-11-30): five groups (Monitor, Build, Govern, Insights,
+  Admin) in `src/components/nexora/nav.ts`; the Admin group is shown only to `platform_admin` /
+  `org_admin` (UI only; server checks unchanged). Folded routes keep working: `/module/threats`
+  to Findings (now with resolve/reopen), `/module/attack-simulation` to Security tests (both
+  suites), `/module/errors` to Latency & errors, `/module/agent-tasks` to
+  `/gateway/requests?actor=agent`, `/module/integrations` to the new **Integrations & API** page
+  (curl, Python and Node snippets for `/v1/chat/completions` and `/v1/models`, `/api/agent`,
+  audit export, provider credential status, Slack/SIEM "Coming soon"). Agents and Models &
+  providers use route-backed tabs; AI efficiency is linked from Overview. Shared page header,
+  status badges, loading skeletons, error states with retry and empty states with a next action.
+  `/auth` now accepts any same-origin console path as `next` through a strict allowlist
+  (`src/lib/safe-next.ts`), with open-redirect tests. A local `--skip-login` audit covered 38
+  pages (6 public OK, 32 console routes and folded routes redirected to `/auth`, 0 errors). A
+  signed-in render was only possible with mocked Supabase and server-function responses (the
+  sandbox cannot reach Supabase), so it shows layout, not data. **IMPLEMENTED**, not deployed.
