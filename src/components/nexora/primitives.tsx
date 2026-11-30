@@ -313,7 +313,7 @@ export function UpgradePrompt({
           ? `${feature} is included in the Team and Enterprise plans. Upgrade to turn it on for this organization.`
           : "This organization's subscription or trial is not active. Renew it to use this feature."}
       </p>
-      <div className="mt-5 flex flex-wrap gap-2">
+      <div className="mt-5 flex flex-wrap items-center gap-2">
         {canManageBilling ? (
           <Link to="/admin/billing" search={{ plan: undefined }} className={primaryButton}>
             {reason === "plan" ? "View plans" : "Manage billing"}
