@@ -311,3 +311,11 @@ schema changes, subscription overrides or backend cutover were performed.
   `email_a` / `email_b` inputs, because `+nxproof` aliases are refused. PGlite tests pass. Applied to
   Nexora Guard on 2026-11-30 and the trigger verified enabled (**DEPLOYED**). A live alias signup
   rejection has not been exercised yet (**NOT_VERIFIED**).
+- UI audit (2026-11-30): the manual **UI Audit** workflow (`.github/workflows/ui-audit.yml`)
+  runs `scripts/ui-audit.mjs`. It signs in to the deployed console through `/auth` with the
+  `E2E_EMAIL` / `E2E_PASSWORD` secrets and visits `/overview`, every navigation link and any
+  unlinked authenticated route. For each page it records status, errors, placeholders and empty
+  states, and takes a screenshot. It only navigates and is read-only. See `docs/ui-audit.md`.
+  A local `--skip-login` run against a strict build covered 37 pages: 6 public pages OK and 31
+  console routes redirected to `/auth`. **IMPLEMENTED**; not yet run against the deployed console
+  (**NOT_VERIFIED**).
