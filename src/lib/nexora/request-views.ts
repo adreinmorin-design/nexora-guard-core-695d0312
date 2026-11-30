@@ -1,7 +1,7 @@
 // Pure helpers shared by console server functions, kept separate so they can be
 // unit-tested without a Supabase client.
 
-export type RequestActorFilter = "all" | "agent" | "human";
+export type RequestActorFilter = "all" | "agent" | "user";
 
 /** Gateway admission mirror: only these models can actually run. */
 export function isExecutableModel(
@@ -23,6 +23,6 @@ export function applyActorFilter<
   Q extends { eq: (c: string, v: string) => Q; neq: (c: string, v: string) => Q },
 >(query: Q, actor: RequestActorFilter | undefined): Q {
   if (actor === "agent") return query.eq("actor_type", "agent");
-  if (actor === "human") return query.neq("actor_type", "agent");
+  if (actor === "user") return query.neq("actor_type", "agent");
   return query;
 }

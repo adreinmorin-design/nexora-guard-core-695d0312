@@ -320,7 +320,7 @@ export const getOverview = createServerFn({ method: "POST" })
   });
 
 const requestListInput = z
-  .object({ actor: z.enum(["all", "agent", "human"]).optional() })
+  .object({ actor: z.enum(["all", "agent", "user"]).optional() })
   .strict()
   .optional();
 

@@ -569,7 +569,7 @@ test("request source filter is applied server-side before the row limit", async 
     return q;
   };
   assert.deepEqual(applyActorFilter(fake(), "agent").calls, [["eq", "actor_type", "agent"]]);
-  assert.deepEqual(applyActorFilter(fake(), "human").calls, [["neq", "actor_type", "agent"]]);
+  assert.deepEqual(applyActorFilter(fake(), "user").calls, [["neq", "actor_type", "agent"]]);
   assert.deepEqual(applyActorFilter(fake(), "all").calls, []);
   assert.deepEqual(applyActorFilter(fake(), undefined).calls, []);
   const source = await import("node:fs/promises").then((fs) =>
@@ -591,4 +591,28 @@ test("only models the gateway would admit are offered as executable", async () =
   assert.equal(isExecutableModel("draft", "active", "CONFIGURED"), false);
   assert.equal(isExecutableModel("suspended", "active", "CONFIGURED"), false);
   assert.equal(isExecutableModel("active", undefined, "CONFIGURED"), false);
+});
+
+test("every Requests source option is accepted by the listRequests validator", async () => {
+  const fs = await import("node:fs/promises");
+  const route = await fs.readFile(
+    new URL("../src/routes/_authenticated/gateway.requests.tsx", import.meta.url),
+    "utf8",
+  );
+  const server = await fs.readFile(
+    new URL("../src/lib/nexora.functions.ts", import.meta.url),
+    "utf8",
+  );
+  const routeValues = [...route.match(/type Actor = ([^;]+);/)[1].matchAll(/"([^"]+)"/g)].map(
+    (m) => m[1],
+  );
+  const serverValues = [
+    ...server
+      .match(/requestListInput = z\s*\.object\(\{ actor: z\.enum\(\[([^\]]+)\]\)/)[1]
+      .matchAll(/"([^"]+)"/g),
+  ].map((m) => m[1]);
+  assert.deepEqual([...routeValues].sort(), [...serverValues].sort());
+  const optionValues = [...route.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  for (const v of optionValues)
+    assert.ok(serverValues.includes(v), `option ${v} accepted by server`);
 });

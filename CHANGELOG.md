@@ -13,7 +13,7 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Fixed
 
-- **The agent view of Requests shows older agent activity.** Filtering requests by source now
+- **The agent and console-user views of Requests show older activity.** Filtering requests by source now
   happens before the newest-100 limit, so agent requests are not hidden behind newer human traffic.
 - **Examples and defaults only use models that can run.** The Integrations & API examples and the
   Playground default skip models whose provider is suspended.
