@@ -4,7 +4,8 @@ import { z } from "zod";
 
 import type { GovAction } from "./nexora/policy-engine";
 import { SEED_MODELS, SEED_POLICIES, SEED_PROVIDERS } from "./nexora/catalog";
-import { requireOrgEntitlement } from "./nexora/entitlements.server";
+import { checkOrgEntitlement, requireOrgEntitlement } from "./nexora/entitlements.server";
+import { CONTROL_PLANE_SELECT, type ControlPlaneModule } from "./nexora/control-plane-columns";
 
 const GOV_ROLES = ["platform_admin", "org_admin", "governance_admin", "security_admin"];
 
@@ -657,24 +658,25 @@ export const listControlPlane = createServerFn({ method: "POST" })
     } as const;
     const premiumEntitlement =
       premiumModuleEntitlement[data.module as keyof typeof premiumModuleEntitlement];
-    if (premiumEntitlement) await requireOrgEntitlement(ws.orgId, premiumEntitlement);
-    const q = (table: string, columns: string) =>
-      context.supabase
-        .from(table)
-        .select(columns)
-        .eq("org_id", ws.orgId)
-        .order("created_at", { ascending: false })
-        .limit(200);
-    let query: any;
+    if (premiumEntitlement) {
+      // A plan-gated module returns a structured "locked" verdict (and no rows)
+      // so the console can show an upgrade prompt. Mutations on these modules
+      // still call requireOrgEntitlement and throw.
+      const locked = await checkOrgEntitlement(ws.orgId, premiumEntitlement);
+      if (locked) return { workspace: ws, module: data.module, rows: [], locked };
+    }
+    if (data.module === "settings") return { workspace: ws, module: data.module, rows: [] };
+    const spec = CONTROL_PLANE_SELECT[data.module as ControlPlaneModule];
+    if (!spec) throw new Error("Unknown module.");
+    let query: any = context.supabase
+      .from(spec.table)
+      .select(spec.columns)
+      .eq("org_id", ws.orgId)
+      .order("created_at", { ascending: false })
+      .limit(200);
     switch (data.module) {
-      case "agent-registry":
-        query = q("agents", "id,name,slug,description,status,credential_expires_at,created_at");
-        break;
-      case "agent-tools":
-        query = q("agent_capabilities", "id,agent_id,capability,created_at,agents(name)");
-        break;
       case "mcp-gateway": {
-        const result = await q("mcp_servers", "id,name,url,transport,auth_mode,status,created_at");
+        const result = await query;
         if (result.error) throw new Error("MCP servers could not be loaded.");
         const { mcpReadiness, mcpSecretName } = await import("./nexora/mcp.server");
         return {
@@ -687,41 +689,22 @@ export const listControlPlane = createServerFn({ method: "POST" })
           })),
         };
       }
-      case "threats":
-        query = q("security_findings", "id,title,category,severity,status,created_at,request_id");
-        break;
       case "security-tests":
       case "attack-simulation":
-        query = q("audit_events", "id,action,result,metadata,created_at").eq(
+        query = query.eq(
           "action",
           data.module === "security-tests" ? "security.suite" : "security.simulation",
         );
         break;
-      case "latency":
-        query = q("requests", "id,model,decision,status,latency_ms,created_at");
-        break;
       case "errors":
-        query = q("requests", "id,model,decision,status,latency_ms,created_at").in("status", [
-          "provider_error",
-          "error",
-          "failed",
-        ]);
+        query = query.in("status", ["provider_error", "error", "failed"]);
         break;
       case "agent-tasks":
-        query = q("requests", "id,agent_id,model,decision,status,created_at").eq(
-          "actor_type",
-          "agent",
-        );
-        break;
-      case "ai-discovery":
-        query = q(
-          "device_ai_inventory",
-          "id,device_label,platform,app_name,vendor,observation_type,version,active,last_seen,created_at",
-        );
+        query = query.eq("actor_type", "agent");
         break;
       case "integrations": {
         const { providerReadiness } = await import("./ai-gateway.server");
-        const result = await q("providers", "id,name,vendor,status");
+        const result = await query;
         if (result.error) throw new Error("Integrations could not be loaded.");
         return {
           workspace: ws,
@@ -729,10 +712,6 @@ export const listControlPlane = createServerFn({ method: "POST" })
           rows: result.data.map((p: any) => ({ ...p, readiness: providerReadiness(p.vendor) })),
         };
       }
-      case "settings":
-        return { workspace: ws, module: data.module, rows: [] };
-      default:
-        throw new Error("Unknown module.");
     }
     const { data: rows, error } = await query;
     if (error) throw new Error("Module data could not be loaded. Please retry.");

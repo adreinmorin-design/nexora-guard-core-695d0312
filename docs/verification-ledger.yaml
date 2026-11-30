@@ -744,4 +744,58 @@ verification_session_2026_11_25:
       - "Local strict build served by wrangler 4.164.0 (workerd) on 127.0.0.1:8787, --skip-login: 37 pages audited (6 public OK, 31 nav routes redirected to /auth), 38 screenshots, report.md and report.json written, exit 0. 0 unlinked authenticated routes; all 31 nav links have a route file."
       - "Local sign-in negative path with a non-existent account: Supabase unreachable from the sandbox, the /auth alert 'Failed to fetch' was recorded, no pages audited, exit 1; neither credential appears in report.json."
       - "actionlint clean on .github/workflows/ui-audit.yml."
-    blocker: "Not run against the deployed console. Needs repository secrets E2E_EMAIL and E2E_PASSWORD for a dedicated audit account, the NEXORA_HOST variable (or host input), and a manual dispatch of the UI Audit workflow."
+    live_run: "Run 46506176342 against the deployed console on 2026-11-30 signed in successfully and audited 37 pages with 0 errors; see ui_audit_live_run_46506176342."
+    blocker: "None for the workflow itself. Its nav parser now reads NAV_GROUPS in src/components/nexora/nav.ts (see console_navigation_and_polish); that version has only been run locally with --skip-login."
+  ui_audit_live_run_46506176342:
+    status: DEPLOYED
+    verification_status: RUNTIME_VERIFIED
+    claim: "Pages load signed-in, 0 errors."
+    run_id: 46506176342
+    host: https://nexora-guard.adreinmorin.workers.dev
+    generated: "2026-11-30T20:27:44Z"
+    account: "Brand-new account in its own organization on a Team trial (org_admin)."
+    evidence:
+      - "Sign-in OK. 37 pages: 35 OK, 0 ERROR, 1 PLACEHOLDER (/module/integrations, raw NOT_CONFIGURED), 1 REDIRECT (/auth to /overview when signed in). Result PASS; no uncaught exception or error boundary on any page."
+    findings:
+      - "Playground model dropdown empty on a new org ('No executable provider is configured'): seeded catalog had only OpenAI models (no key on the Worker) and google/gemini-2.5-flash as draft (retired upstream)."
+      - "/module/agent-tools: 'Module data could not be loaded. Please retry.' for an org admin, no console errors (server function error)."
+      - "Navigation: 7 core links plus 24 under 'Advanced'; generic module template on 11 /module pages; duplicates (Integrations vs Providers, Threats vs Findings, Security tests vs Attack simulation)."
+      - "Titles 'Ai Discovery' and 'Mcp Gateway'; raw enum text (NOT_CONFIGURED, CONFIGURED) in tables; empty states without a next action."
+  default_gemini_models:
+    status: DEPLOYED
+    verification_status: NOT_VERIFIED
+    migration: supabase/migrations/20261130000200_default_gemini_models.sql
+    scope: "private.nexora_seed_default_models(org, provider) inserts google/gemini-flash-lite-latest (Gemini Flash-Lite (latest), standard, 1M context, 0.000100/0.000400 per 1k) and google/gemini-flash-latest (Gemini Flash (latest), standard, 1M context, 0.000300/0.002500 per 1k), the values of the owner org's live rows; active when the Google provider row is active, else draft; ON CONFLICT (org_id, model_key) DO NOTHING. AFTER INSERT trigger on providers WHEN vendor='google' (new orgs); idempotent backfill over existing Google provider rows; relabels draft google/gemini-2.5-flash rows from '(not configured)' to '(retired)'. Functions SECURITY DEFINER, search_path '', not executable by anon/authenticated. catalog.ts no longer seeds gemini-2.5-flash. No OpenAI/Anthropic model activated; the pipeline still checks model status, provider status and providerReadiness before reservation and dispatch."
+    evidence:
+      - "tests/database.test.mjs (PGlite): a new org (same provider rows as ensureWorkspace, plus the bootstrap's own OpenAI insert, no conflict) sees both Gemini models active with the exact pricing as an authenticated member; no Anthropic model; a suspended Google provider gets them as draft; seed and trigger functions not executable by anon/authenticated."
+      - "PGlite: applying the migration twice over an existing org leaves an administrator-suspended, re-priced gemini-flash-latest row unchanged, relabels the retired draft row, and adds flash-lite once."
+      - "PGlite negative: a DRAFT google/gemini-2.5-flash row is visible to members but excluded from the executable set (model active AND provider active); suspending the provider empties the set."
+      - "tests/gateway.test.mjs: draft model, suspended provider and keyless provider (NOT_CONFIGURED) each give BLOCK with 0 provider calls, 0 reservations, 0 settlements. tests/providers.test.mjs: SEED_MODELS has no key the trigger inserts and no retired model."
+      - "Mutation check: disabling the trigger failed all three new PGlite tests; migration restored."
+    live_apply: "Applied to Nexora Guard (pivwdmtcfzanrcbpkdqn) on 2026-11-30 via the Supabase connector (apply_migration, 29 migrations recorded). Read-only SQL afterwards: both orgs (Gmail Organization, Icloud Organization) have google/gemini-flash-lite-latest and google/gemini-flash-latest active and google/gemini-2.5-flash relabelled '(retired)' and still draft; the owner org's existing rows were unchanged; has_function_privilege for anon and authenticated on private.nexora_seed_default_models is false."
+    blocker: "Live proof outstanding: a brand-new signup (trigger path) gets the models, and a governed request completes from the new org's Playground."
+  agent_tools_module_fix:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    root_cause: "listControlPlane('agent-tools') selected agents(name) from agent_capabilities, which has two FKs to agents (agent_capabilities_agent_id_fkey, agent_capabilities_org_agent_fk; both confirmed present on the live database by read-only SQL), so PostgREST rejects the embed as ambiguous (PGRST201) and the function threw 'Module data could not be loaded'. The PostgREST response itself was not reproduced: the sandbox cannot reach Supabase."
+    scope: "Select lists moved to src/lib/nexora/control-plane-columns.ts; agent-tools embeds agents!agent_capabilities_agent_id_fkey(name). Plan-gated modules return {locked: EntitlementDenial} with no rows via checkOrgEntitlement (same verdict as requireOrgEntitlement); the console shows an upgrade prompt. Mutations and runSecurityTests still throw through requireOrgEntitlement."
+    evidence:
+      - "tests/database.test.mjs: every module select list's table, org_id/created_at, columns and embeds resolve against the migrated schema; an unqualified embed must have exactly one FK. Reverting to agents(name) fails the test ('agent_capabilities -> agents must be unambiguous')."
+      - "tests/billing.test.mjs: entitlementDenial returns null for team/enterprise, reason 'plan' for solo and 'inactive_subscription' for inactive, with the gate's exact messages."
+    blocker: "Not deployed. Live proof: /module/agent-tools loads for an org admin, and a Solo org sees the upgrade prompt on the four gated modules."
+  console_navigation_and_polish:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Grouped nav (Monitor, Build, Govern, Insights, Admin) in src/components/nexora/nav.ts, Admin group only for platform_admin/org_admin (UI convenience only). Redirects: /module/threats -> /security/findings, /module/attack-simulation -> /module/security-tests, /module/errors -> /module/latency, /module/agent-tasks -> /gateway/requests?actor=agent, /module/integrations -> /integrations. Route-backed tabs for Agents (/connect-agent, /module/agent-registry, /module/agent-tools) and Models & providers (/gateway/models, /gateway/providers). New /integrations page. Shared PageHeader, StatusBadge, DataTable loading/error/empty states, UpgradePrompt. scripts/ui-audit.mjs parses NAV_GROUPS and visits folded routes."
+    evidence:
+      - "tests/routes.test.mjs: five groups in order; Admin hidden for viewer/developer/auditor/security_admin and shown for org_admin/platform_admin; every nav link and folded route has a route file; every legacy module redirect is part of a nav section and targets an existing route; every static console page is reachable."
+      - "Local strict build on wrangler 4.164.0 dev, node scripts/ui-audit.mjs --skip-login: 38 pages, 6 public OK, 32 console and folded routes redirected to /auth?next=<path>, 0 errors, exit 0."
+      - "Signed-in shell rendered locally with Playwright against the same build using mocked Supabase auth and mocked server-function responses (layout only, not data or authorization): overview, integrations, models, agent capabilities, MCP gateway (upgrade prompt for a mocked Solo viewer), security tests and latency rendered with 0 page errors; mobile sidebar opens over a backdrop."
+    blocker: "Not deployed. Live proof: re-run the UI Audit workflow signed in after deploy."
+  auth_next_allowlist:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "src/lib/safe-next.ts: next must be a string of at most 2048 characters, start with one '/', contain no backslash, whitespace or control character, resolve to the same origin, and have a normalized path equal to or under a console route prefix (the top-level segments of src/routes/_authenticated). Otherwise /overview."
+    evidence:
+      - "tests/routes.test.mjs: 15 console paths accepted (including /connect-agent, /connect-agent?code=..., /admin/billing?plan=team, /gateway/requests?actor=agent); 34 rejected values including //host, /\\host, backslashes, tab, newline, leading space, %2F%2F, dot-segment escapes, http:/, javascript:, data:, absolute URLs, /auth, /api/*, /v1/*, /_serverFn, near-miss prefixes and an over-long value; the prefix list equals the authenticated route files."
+    blocker: "Not deployed. Live proof: open a deep console link while signed out and land on it after sign-in; an external next stays on /overview."

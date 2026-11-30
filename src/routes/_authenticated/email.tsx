@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { PageHeader } from "@/components/nexora/primitives";
 import {
   connectEmail,
   disconnectEmail,
@@ -79,12 +80,7 @@ function EmailPage() {
   }
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-semibold">Email</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Your private inbox and Nexora email setup.
-        </p>
-      </div>
+      <PageHeader title="Email" description="Your private inbox and NEXORA email setup." />
       {status.isPending ? <p>Loading email settings…</p> : null}
       {status.error ? (
         <p role="alert" className="text-critical">

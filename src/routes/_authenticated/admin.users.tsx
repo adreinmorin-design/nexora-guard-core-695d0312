@@ -24,17 +24,24 @@ export const Route = createFileRoute("/_authenticated/admin/users")({
 
 function Users() {
   const fn = useServerFn(listMembers);
-  const { data } = useQuery({ queryKey: ["members"], queryFn: () => fn({}) });
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: ["members"],
+    queryFn: () => fn({}),
+  });
   const members = (data?.members ?? []) as any[];
 
   return (
     <div>
       <PageHeader
-        title="Users & Roles"
+        title="Users & roles"
         subtitle="Roles live in a dedicated membership table and are checked by database policies, never by the browser."
       />
       <DataTable
         columns={["Member", "Email", "Role", "Since"]}
+        loading={isLoading}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={{ title: "No members found" }}
         rows={members.map((m) => [
           m.full_name ?? "—",
           <span className="font-mono text-xs">{m.email ?? "—"}</span>,

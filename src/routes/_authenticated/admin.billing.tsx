@@ -420,7 +420,7 @@ function Billing() {
   return (
     <div>
       <PageHeader
-        title="Plans & Billing"
+        title="Plans & billing"
         subtitle="Choose a tier, see exactly what it adds, then follow a guided setup after activation."
       />
 

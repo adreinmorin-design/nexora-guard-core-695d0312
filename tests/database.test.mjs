@@ -1314,3 +1314,271 @@ test("one account per normalized email: auth.users trigger rejects aliases only"
     await db.close();
   }
 });
+
+// Mirrors the registry half of the gateway's executability check
+// (src/lib/nexora/pipeline.ts and listAgentModels): model AND provider active.
+// The credential half (providerReadiness) is checked in the Worker at dispatch.
+const EXECUTABLE_MODELS_SQL = `SELECT m.model_key, m.status::text AS status, m.display_name,
+    m.input_cost_per_1k::text AS input, m.output_cost_per_1k::text AS output
+  FROM models m JOIN providers p ON p.id = m.provider_id AND p.org_id = m.org_id
+  WHERE m.org_id = $1 AND m.status = 'active' AND p.status = 'active'
+  ORDER BY m.model_key`;
+
+test("default Gemini models: a new org gets active, correctly priced Gemini models", async () => {
+  const db = await migratedDb();
+  try {
+    const founder = "00000000-0000-4000-8000-000000000901";
+    const org = "00000000-0000-4000-8000-000000000902";
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [founder]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'n','n',$2)", [
+      org,
+      founder,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      founder,
+    ]);
+    // Same provider rows ensureWorkspace inserts (src/lib/nexora/catalog.ts SEED_PROVIDERS).
+    await db.query(
+      `INSERT INTO providers(org_id,name,vendor,credential_state,region) VALUES
+        ($1,'OpenAI','openai','MANAGED','global'),
+        ($1,'Google','google','NOT_CONFIGURED','global'),
+        ($1,'Anthropic','anthropic','NOT_CONFIGURED','global')`,
+      [org],
+    );
+    // The bootstrap's own SEED_MODELS insert must not collide with the trigger rows.
+    const openai = (
+      await db.query("SELECT id FROM providers WHERE org_id=$1 AND vendor='openai'", [org])
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO models(org_id,provider_id,model_key,display_name,classification,status)
+       VALUES($1,$2,'openai/gpt-4.1-mini','GPT-4.1 Mini','standard','active')`,
+      [org, openai],
+    );
+
+    await actAs(db, founder);
+    await db.exec("SET ROLE authenticated");
+    const visible = (await db.query(EXECUTABLE_MODELS_SQL, [org])).rows;
+    await db.exec("RESET ROLE");
+    const gemini = visible.filter((m) => m.model_key.startsWith("google/"));
+    assert.deepEqual(gemini, [
+      {
+        model_key: "google/gemini-flash-latest",
+        status: "active",
+        display_name: "Gemini Flash (latest)",
+        input: "0.000300",
+        output: "0.002500",
+      },
+      {
+        model_key: "google/gemini-flash-lite-latest",
+        status: "active",
+        display_name: "Gemini Flash-Lite (latest)",
+        input: "0.000100",
+        output: "0.000400",
+      },
+    ]);
+    // No model is registered for vendors other than the one seeded here.
+    const anthropic = await db.query(
+      `SELECT count(*)::int AS n FROM models m JOIN providers p ON p.id=m.provider_id
+       WHERE m.org_id=$1 AND p.vendor='anthropic'`,
+      [org],
+    );
+    assert.equal(anthropic.rows[0].n, 0);
+
+    // A suspended Google provider gets the rows as draft, not active.
+    const org2 = "00000000-0000-4000-8000-000000000903";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'s','s',$2)", [
+      org2,
+      founder,
+    ]);
+    await db.query(
+      "INSERT INTO providers(org_id,name,vendor,status) VALUES($1,'Google','google','suspended')",
+      [org2],
+    );
+    const suspended = await db.query(
+      "SELECT model_key, status::text AS status FROM models WHERE org_id=$1 ORDER BY model_key",
+      [org2],
+    );
+    assert.deepEqual(
+      suspended.rows.map((r) => r.status),
+      ["draft", "draft"],
+    );
+
+    // The seed function and trigger function are not callable by API roles.
+    const grants = await db.query(`SELECT
+      has_function_privilege('anon','private.nexora_seed_default_models(uuid,uuid)','EXECUTE') AS a,
+      has_function_privilege('authenticated','private.nexora_seed_default_models(uuid,uuid)','EXECUTE') AS b,
+      has_function_privilege('anon','private.nexora_seed_default_models_trigger()','EXECUTE') AS c,
+      has_function_privilege('authenticated','private.nexora_seed_default_models_trigger()','EXECUTE') AS d`);
+    assert.deepEqual(grants.rows[0], { a: false, b: false, c: false, d: false });
+  } finally {
+    await db.close();
+  }
+});
+
+test("default Gemini models: backfill is idempotent and never overrides an existing row", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
+      CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+    `);
+    const names = (await readdir("supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
+    const target = "20261130000200_default_gemini_models.sql";
+    assert.ok(names.includes(target));
+    for (const name of names.filter((n) => n < target)) {
+      await db.exec(await readFile("supabase/migrations/" + name, "utf8"));
+    }
+    // An existing org as the old bootstrap left it: retired 2.5 Flash as draft,
+    // and an administrator-suspended flash-latest row with custom pricing.
+    const user = "00000000-0000-4000-8000-000000000911";
+    const org = "00000000-0000-4000-8000-000000000912";
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [user]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'e','e',$2)", [
+      org,
+      user,
+    ]);
+    const google = (
+      await db.query(
+        "INSERT INTO providers(org_id,name,vendor,credential_state) VALUES($1,'Google','google','NOT_CONFIGURED') RETURNING id",
+        [org],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO models(org_id,provider_id,model_key,display_name,input_cost_per_1k,output_cost_per_1k,classification,status) VALUES
+        ($1,$2,'google/gemini-2.5-flash','Gemini 2.5 Flash (not configured)',0.0003,0.0025,'standard','draft'),
+        ($1,$2,'google/gemini-flash-latest','Custom',0.009,0.009,'frontier','suspended')`,
+      [org, google],
+    );
+    const sql = await readFile("supabase/migrations/" + target, "utf8");
+    await db.exec(sql);
+    await db.exec(sql); // re-applying is harmless
+    const rows = (
+      await db.query(
+        `SELECT model_key, display_name, status::text AS status, input_cost_per_1k::text AS input
+         FROM models WHERE org_id=$1 ORDER BY model_key`,
+        [org],
+      )
+    ).rows;
+    assert.deepEqual(rows, [
+      {
+        model_key: "google/gemini-2.5-flash",
+        display_name: "Gemini 2.5 Flash (retired)",
+        status: "draft",
+        input: "0.000300",
+      },
+      {
+        model_key: "google/gemini-flash-latest",
+        display_name: "Custom",
+        status: "suspended",
+        input: "0.009000",
+      },
+      {
+        model_key: "google/gemini-flash-lite-latest",
+        display_name: "Gemini Flash-Lite (latest)",
+        status: "active",
+        input: "0.000100",
+      },
+    ]);
+  } finally {
+    await db.close();
+  }
+});
+
+test("a DRAFT model is not executable: it is excluded from the executable registry set", async () => {
+  const db = await migratedDb();
+  try {
+    const user = "00000000-0000-4000-8000-000000000921";
+    const org = "00000000-0000-4000-8000-000000000922";
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [user]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'d','d',$2)", [
+      org,
+      user,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      user,
+    ]);
+    const google = (
+      await db.query(
+        "INSERT INTO providers(org_id,name,vendor) VALUES($1,'Google','google') RETURNING id",
+        [org],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO models(org_id,provider_id,model_key,display_name,classification,status)
+       VALUES($1,$2,'google/gemini-2.5-flash','Gemini 2.5 Flash (retired)','standard','draft')`,
+      [org, google],
+    );
+    await actAs(db, user);
+    await db.exec("SET ROLE authenticated");
+    const all = (
+      await db.query("SELECT model_key FROM models WHERE org_id=$1 ORDER BY model_key", [org])
+    ).rows.map((r) => r.model_key);
+    const executable = (await db.query(EXECUTABLE_MODELS_SQL, [org])).rows.map((r) => r.model_key);
+    await db.exec("RESET ROLE");
+    assert.ok(all.includes("google/gemini-2.5-flash"), "the draft row is visible to members");
+    assert.ok(!executable.includes("google/gemini-2.5-flash"), "the draft row is not executable");
+    assert.deepEqual(executable, ["google/gemini-flash-latest", "google/gemini-flash-lite-latest"]);
+    // Suspending the provider makes every model of that provider non-executable.
+    await db.query("UPDATE providers SET status='suspended' WHERE id=$1", [google]);
+    assert.deepEqual((await db.query(EXECUTABLE_MODELS_SQL, [org])).rows, []);
+  } finally {
+    await db.close();
+  }
+});
+
+test("control-plane select lists resolve against the schema; ambiguous embeds name their FK", async () => {
+  // Node strips types from this dependency-free module.
+  const { CONTROL_PLANE_SELECT } = await import("../src/lib/nexora/control-plane-columns.ts");
+  const db = await migratedDb();
+  try {
+    const fks = async (from, to) =>
+      (
+        await db.query(
+          `SELECT conname FROM pg_constraint WHERE contype='f'
+            AND ((conrelid=$1::regclass AND confrelid=$2::regclass)
+              OR (conrelid=$2::regclass AND confrelid=$1::regclass))`,
+          [`public.${from}`, `public.${to}`],
+        )
+      ).rows.map((r) => r.conname);
+    const columnsOf = async (table) =>
+      (
+        await db.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1",
+          [table],
+        )
+      ).rows.map((r) => r.column_name);
+
+    // Regression: the agent-tools page failed because agents(name) is ambiguous.
+    assert.equal((await fks("agent_capabilities", "agents")).length, 2);
+
+    for (const [module, spec] of Object.entries(CONTROL_PLANE_SELECT)) {
+      const cols = await columnsOf(spec.table);
+      assert.ok(cols.length > 0, `${module}: table ${spec.table} exists`);
+      assert.ok(cols.includes("org_id"), `${module}: tenant-scoped by org_id`);
+      assert.ok(cols.includes("created_at"), `${module}: ordered by created_at`);
+      const embeds = [...spec.columns.matchAll(/(\w+)(?:!(\w+))?\(([^)]*)\)/g)];
+      const plain = spec.columns
+        .replace(/\w+(?:!\w+)?\([^)]*\)/g, "")
+        .split(",")
+        .filter(Boolean);
+      for (const c of plain) assert.ok(cols.includes(c), `${module}: ${spec.table}.${c} exists`);
+      for (const [, ref, hint, inner] of embeds) {
+        const rels = await fks(spec.table, ref);
+        if (hint) {
+          assert.ok(rels.includes(hint), `${module}: FK ${hint} links ${spec.table} and ${ref}`);
+        } else {
+          assert.equal(rels.length, 1, `${module}: ${spec.table} -> ${ref} must be unambiguous`);
+        }
+        const refCols = await columnsOf(ref);
+        for (const c of inner.split(",")) assert.ok(refCols.includes(c), `${ref}.${c} exists`);
+      }
+    }
+  } finally {
+    await db.close();
+  }
+});

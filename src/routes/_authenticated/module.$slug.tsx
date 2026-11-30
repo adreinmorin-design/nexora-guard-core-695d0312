@@ -1,8 +1,20 @@
-import { createFileRoute, useParams } from "@tanstack/react-router";
+import { createFileRoute, redirect, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState, type FormEvent } from "react";
-import { DataTable, PageHeader, Panel } from "@/components/nexora/primitives";
+import { useState, type FormEvent, type ReactNode } from "react";
+import {
+  DataTable,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  Panel,
+  StatusBadge,
+  Tag,
+  UpgradePrompt,
+  secondaryButton,
+  type EmptyConfig,
+} from "@/components/nexora/primitives";
+import { AGENT_TABS, MODULE_REDIRECTS, moduleTitle } from "@/components/nexora/sections";
 import {
   createAgent,
   listControlPlane,
@@ -12,13 +24,14 @@ import {
 } from "@/lib/nexora.functions";
 
 export const Route = createFileRoute("/_authenticated/module/$slug")({
+  beforeLoad: ({ params }) => {
+    const target = MODULE_REDIRECTS[params.slug];
+    if (target) throw redirect({ to: target.to, search: target.search ?? {}, replace: true });
+  },
   head: ({ params }) => {
-    const label = params.slug
-      .split("-")
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(" ");
+    const label = moduleTitle(params.slug);
     const title = `${label} — NEXORA`;
-    const description = `NEXORA ${label.toLowerCase()} control plane and tenant-scoped governance records.`;
+    const description = `NEXORA ${label} control plane and tenant-scoped governance records.`;
     return {
       meta: [
         { title },
@@ -35,53 +48,45 @@ export const Route = createFileRoute("/_authenticated/module/$slug")({
 
 const NOTES: Record<string, string> = {
   "agent-registry":
-    "Register agent identities and manage their lifecycle. Use Connect an Agent to issue consent-scoped credentials and activate an identity.",
-  "agent-tasks":
-    "Recent governed gateway requests attributed to agents, including decisions and execution status.",
+    "Agent identities and their lifecycle. Register an identity here, then issue a consent-scoped credential under Connections.",
   "agent-tools":
-    "Manage capability assignments for registered agents. MCP tools also require an explicit tool grant before execution.",
+    "Capabilities granted to each agent. MCP tools also need an explicit tool grant before an agent can call them.",
   "mcp-gateway":
-    "Register HTTPS MCP endpoints. Discovery and invocation require an administrator allowlist, server credentials, approved tool definitions, capabilities and per-agent grants.",
+    "Register HTTPS MCP endpoints. Discovery and invocation need an administrator allowlist, server credentials, approved tool definitions, capabilities and per-agent grants.",
   "ai-discovery":
-    "Inventory AI desktop apps and local runtimes reported by enrolled NEXORA device agents. Browser pages cannot inspect a desktop directly; discovery starts only after an agent is installed and explicitly connected.",
-  threats: "Tenant-scoped security findings with resolution tracking. Latest 200 records.",
+    "AI desktop apps and local runtimes reported by enrolled NEXORA device agents. A browser cannot inspect a desktop; discovery starts once a device agent is installed and connected.",
   "security-tests":
-    "Run synthetic request and response fixtures against your active policies and content detectors. Tests do not call AI providers or verify model behavior.",
-  "attack-simulation":
-    "Run deterministic injection, extraction and exfiltration fixtures against your active policies. This is policy validation, not a live model penetration test.",
+    "Run synthetic request and response fixtures against your active policies and detectors. Tests do not call AI providers and do not verify model behaviour.",
   latency:
-    "Latency and decisions for the latest 200 gateway requests. Zero milliseconds means no measured provider duration.",
-  errors:
-    "Latest 200 requests recorded as provider errors or execution failures. Policy blocks are tracked in Requests.",
-  integrations:
-    "Current server credential availability. CONFIGURED means a key is present; a successful governed request is needed to verify provider access. SIEM, Slack and Jira delivery are not connected.",
-  settings: "Organization identity and the security controls currently enforced by the gateway.",
+    "Latency and decisions for the latest 200 governed requests, and the latest 200 provider errors or execution failures. Policy blocks are listed in Requests.",
+  settings: "Organization identity and the security controls the gateway enforces.",
 };
 
-const FIELDS: Record<string, [string, string][]> = {
+type Column = [label: string, key: string, render?: (row: any) => ReactNode];
+
+const when = (value: string | null | undefined) => (value ? new Date(value).toLocaleString() : "—");
+const mono = (value: unknown) => (
+  <span className="font-mono text-xs">{value == null ? "—" : String(value)}</span>
+);
+
+const FIELDS: Record<string, Column[]> = {
   "agent-registry": [
     ["Name", "name"],
-    ["Slug", "slug"],
-    ["Status", "status"],
-    ["Created", "created_at"],
-  ],
-  "agent-tasks": [
-    ["Agent", "agent_id"],
-    ["Model", "model"],
-    ["Decision", "decision"],
-    ["Status", "status"],
-    ["Created", "created_at"],
+    ["Slug", "slug", (r) => mono(r.slug)],
+    ["Status", "status", (r) => <StatusBadge value={r.status} />],
+    ["Created", "created_at", (r) => when(r.created_at)],
   ],
   "agent-tools": [
-    ["Agent", "agent_name"],
-    ["Capability", "capability"],
-    ["Granted", "created_at"],
+    ["Agent", "agent_name", (r) => r.agents?.name ?? mono(r.agent_id)],
+    ["Capability", "capability", (r) => mono(r.capability)],
+    ["Granted", "created_at", (r) => when(r.created_at)],
   ],
   "mcp-gateway": [
     ["Name", "name"],
-    ["Endpoint", "url"],
+    ["Endpoint", "url", (r) => mono(r.url)],
     ["Transport", "transport"],
-    ["Status", "status"],
+    ["Status", "status", (r) => <StatusBadge value={r.status} />],
+    ["Server credential", "readiness", (r) => <StatusBadge value={String(r.readiness ?? "")} />],
   ],
   "ai-discovery": [
     ["Device", "device_label"],
@@ -89,74 +94,96 @@ const FIELDS: Record<string, [string, string][]> = {
     ["AI product", "app_name"],
     ["Vendor", "vendor"],
     ["Detection", "observation_type"],
-    ["Status", "active"],
-    ["Last seen", "last_seen"],
-  ],
-  threats: [
-    ["Finding", "title"],
-    ["Category", "category"],
-    ["Severity", "severity"],
-    ["Status", "status"],
-    ["Created", "created_at"],
+    [
+      "Status",
+      "active",
+      (r) =>
+        r.active ? (
+          <StatusBadge value="active" />
+        ) : (
+          <StatusBadge value="archived" label="Not currently seen" />
+        ),
+    ],
+    ["Last seen", "last_seen", (r) => when(r.last_seen)],
   ],
   latency: [
-    ["Model", "model"],
-    ["Decision", "decision"],
-    ["Status", "status"],
-    ["Latency (ms)", "latency_ms"],
-    ["Created", "created_at"],
+    ["Model", "model", (r) => mono(r.model)],
+    [
+      "Decision",
+      "decision",
+      (r) => (r.decision ? <Tag value={r.decision} kind="decision" /> : "—"),
+    ],
+    ["Status", "status", (r) => <StatusBadge value={r.status} />],
+    [
+      "Latency",
+      "latency_ms",
+      (r) => <span className="tabular-nums">{Number(r.latency_ms ?? 0)} ms</span>,
+    ],
+    ["Time", "created_at", (r) => when(r.created_at)],
   ],
   errors: [
-    ["Model", "model"],
-    ["Status", "status"],
-    ["Created", "created_at"],
-  ],
-  integrations: [
-    ["Provider", "name"],
-    ["Vendor", "vendor"],
-    ["Status", "status"],
-    ["Server credential", "readiness"],
+    ["Model", "model", (r) => mono(r.model)],
+    ["Status", "status", (r) => <StatusBadge value={r.status} />],
+    ["Time", "created_at", (r) => when(r.created_at)],
   ],
 };
 
-const inputStyle = "w-full rounded border border-border bg-background px-3 py-2 text-sm";
-const buttonStyle =
-  "rounded border border-border px-3 py-2 text-sm hover:bg-accent disabled:opacity-50";
-function humanize(slug: string) {
-  return slug
-    .split("-")
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
-}
+const EMPTY: Record<string, EmptyConfig> = {
+  "agent-registry": {
+    title: "No agents registered yet",
+    body: "Connect an agent to issue a scoped credential, or register an identity above.",
+    action: { label: "Connect an agent", to: "/connect-agent" },
+  },
+  "agent-tools": {
+    title: "No capabilities granted yet",
+    body: "Capabilities are granted when an agent connects, or by an administrator above.",
+    action: { label: "Connect an agent", to: "/connect-agent" },
+  },
+  "mcp-gateway": {
+    title: "No MCP servers registered yet",
+    body: "Register an HTTPS MCP endpoint above, then approve its tools in AI control.",
+  },
+  "ai-discovery": {
+    title: "No devices reporting yet",
+    body: "Install and connect a NEXORA device agent to inventory desktop AI apps.",
+    action: { label: "Connect an agent", to: "/connect-agent" },
+  },
+  latency: {
+    title: "No requests yet",
+    body: "Latency appears after the first governed request.",
+    action: { label: "Open Playground", to: "/gateway/playground" },
+  },
+  errors: { title: "No provider errors recorded" },
+};
+
+const inputStyle = "mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
+const ADMIN = ["platform_admin", "org_admin"];
 
 function ModulePage() {
   const { slug } = useParams({ from: "/_authenticated/module/$slug" });
   return <ModuleContent key={slug} slug={slug} />;
 }
 
-function ModuleContent({ slug }: { slug: string }) {
-  const client = useQueryClient();
+function useModule(slug: string, enabled = true) {
   const list = useServerFn(listControlPlane);
-  const create = useServerFn(createAgent);
-  const manage = useServerFn(manageControlPlane);
-  const run = useServerFn(runSecurityTests);
-  const [message, setMessage] = useState("");
-  const query = useQuery({
+  return useQuery({
     queryKey: ["control-plane", slug],
     queryFn: () => list({ data: { module: slug } }),
     retry: false,
+    enabled,
   });
+}
+
+function ModuleContent({ slug }: { slug: string }) {
+  const client = useQueryClient();
+  const create = useServerFn(createAgent);
+  const manage = useServerFn(manageControlPlane);
+  const [message, setMessage] = useState("");
+  const query = useModule(slug, slug !== "security-tests");
   const roles: string[] = query.data?.workspace.roles ?? [];
-  const canAdmin = roles.some((r) => ["platform_admin", "org_admin"].includes(r));
+  const canAdmin = roles.some((r) => ADMIN.includes(r));
   const canAgent = canAdmin || roles.some((r) => ["agent_admin", "security_admin"].includes(r));
-  const canSecurity = canAdmin || roles.includes("security_admin");
-  const canTest = canSecurity || roles.includes("governance_admin");
-  const suite = slug === "security-tests" || slug === "attack-simulation";
-  const agents = useQuery({
-    queryKey: ["control-plane", "agent-registry"],
-    queryFn: () => list({ data: { module: "agent-registry" } }),
-    enabled: slug === "agent-tools",
-  });
+  const agents = useModule("agent-registry", slug === "agent-tools");
   const mutation = useMutation({
     mutationFn: (data: ControlMutation) => manage({ data }),
     onSuccess: async () => {
@@ -171,14 +198,54 @@ function ModuleContent({ slug }: { slug: string }) {
       await client.invalidateQueries();
     },
   });
-  const tests = useMutation({
-    mutationFn: () => run({ data: { adversarial: slug === "attack-simulation" } }),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["control-plane", slug] });
-    },
-  });
-  const pending = mutation.isPending || creation.isPending || tests.isPending;
-  const error = mutation.error || creation.error || tests.error;
+  const pending = mutation.isPending || creation.isPending;
+  const error = mutation.error || creation.error;
+
+  const tabs = slug === "agent-registry" || slug === "agent-tools" ? AGENT_TABS : undefined;
+  const header = (
+    <PageHeader
+      title={moduleTitle(slug)}
+      description={NOTES[slug] ?? "Unknown module."}
+      tabs={tabs}
+    />
+  );
+
+  if (slug === "security-tests") {
+    return (
+      <div className="space-y-6">
+        {header}
+        <SuiteSection module="security-tests" title="Policy checks" />
+        <SuiteSection module="attack-simulation" title="Attack simulation" />
+      </div>
+    );
+  }
+
+  if (query.isLoading) {
+    return (
+      <div>
+        {header}
+        <LoadingState />
+      </div>
+    );
+  }
+  if (query.error) {
+    return (
+      <div>
+        {header}
+        <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />
+      </div>
+    );
+  }
+  const locked = (query.data as any)?.locked;
+  if (locked) {
+    return (
+      <div>
+        {header}
+        <UpgradePrompt feature={locked.label} reason={locked.reason} canManageBilling={canAdmin} />
+      </div>
+    );
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setMessage("");
@@ -206,229 +273,317 @@ function ModuleContent({ slug }: { slug: string }) {
     if (slug === "settings")
       mutation.mutate({ action: "rename-organization", name: value("name") });
   }
+
   const rows: any[] = query.data?.rows ?? [];
   const fields = FIELDS[slug] ?? [];
-  const actions =
-    ((slug === "agent-registry" || slug === "agent-tools") && canAgent) ||
-    (slug === "threats" && canSecurity);
+  const actions = (slug === "agent-registry" || slug === "agent-tools") && canAgent;
+  const showForm =
+    (canAgent && ["agent-registry", "agent-tools", "mcp-gateway"].includes(slug)) ||
+    (canAdmin && slug === "settings");
+
   return (
     <div className="space-y-5">
-      <PageHeader title={humanize(slug)} subtitle={NOTES[slug] ?? "Unknown module."} />
+      {header}
+      {error && (
+        <p role="alert" className="text-sm text-critical">
+          {error.message}
+        </p>
+      )}
+      {message && (
+        <p role="status" className="text-sm text-allow">
+          {message}
+        </p>
+      )}
+      {showForm && (
+        <Panel>
+          <h2 className="mb-3 text-sm font-semibold">
+            {slug === "settings"
+              ? "Organization name"
+              : slug === "agent-tools"
+                ? "Grant a capability"
+                : slug === "mcp-gateway"
+                  ? "Register an MCP server"
+                  : "Register an agent identity"}
+          </h2>
+          <form onSubmit={submit} className="grid max-w-xl gap-3 text-sm">
+            {slug !== "agent-tools" && (
+              <label>
+                Name
+                <input
+                  className={inputStyle}
+                  name="name"
+                  minLength={2}
+                  maxLength={100}
+                  required
+                  defaultValue={slug === "settings" ? query.data?.workspace.orgName : ""}
+                />
+              </label>
+            )}
+            {slug === "agent-registry" && (
+              <>
+                <label>
+                  Slug
+                  <input
+                    className={inputStyle}
+                    name="slug"
+                    pattern="[a-z0-9-]+"
+                    maxLength={80}
+                    required
+                  />
+                </label>
+                <label>
+                  Description
+                  <input className={inputStyle} name="description" maxLength={500} />
+                </label>
+              </>
+            )}
+            {slug === "mcp-gateway" && (
+              <label>
+                HTTPS endpoint
+                <input
+                  className={inputStyle}
+                  name="url"
+                  type="url"
+                  placeholder="https://example.com/mcp"
+                  required
+                />
+              </label>
+            )}
+            {slug === "agent-tools" && (
+              <>
+                <label>
+                  Agent
+                  <select className={inputStyle} name="agent" required>
+                    <option value="">Select an agent</option>
+                    {(agents.data?.rows ?? []).map((a: any) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Capability
+                  <input
+                    className={inputStyle}
+                    name="capability"
+                    placeholder="documents:read"
+                    pattern="[a-z0-9:._-]+"
+                    required
+                  />
+                </label>
+                {agents.error && (
+                  <p role="alert" className="text-critical">
+                    Could not load agents.
+                  </p>
+                )}
+              </>
+            )}
+            <div>
+              <button className={secondaryButton} disabled={pending} type="submit">
+                {pending
+                  ? "Saving…"
+                  : slug === "settings"
+                    ? "Save name"
+                    : slug === "agent-tools"
+                      ? "Grant capability"
+                      : "Register"}
+              </button>
+            </div>
+          </form>
+        </Panel>
+      )}
+      {slug === "settings" && (
+        <Panel>
+          <div className="label-caps">Organization</div>
+          <p className="mt-2">{query.data?.workspace.orgName}</p>
+          <p className="mt-3 text-sm text-muted-foreground">
+            Gateway controls: authenticated membership, request and response inspection, policy
+            decisions, approval checks, atomic budget reservation and audit records. Retention
+            scheduling and regional routing are not configured.
+          </p>
+        </Panel>
+      )}
+      {fields.length > 0 && (
+        <ModuleTable
+          slug={slug}
+          rows={rows}
+          extra={
+            actions
+              ? {
+                  label: "Action",
+                  render: (r) =>
+                    slug === "agent-registry" ? (
+                      <div className="flex flex-wrap gap-2">
+                        {["draft", "suspended", "archived"]
+                          .filter((s) => s !== r.status)
+                          .map((status) => (
+                            <button
+                              key={status}
+                              className={secondaryButton}
+                              disabled={pending}
+                              onClick={() =>
+                                mutation.mutate({
+                                  action: "agent-status",
+                                  id: r.id,
+                                  status: status as "draft" | "suspended" | "archived",
+                                })
+                              }
+                            >
+                              {status.charAt(0).toUpperCase() + status.slice(1)}
+                            </button>
+                          ))}
+                      </div>
+                    ) : (
+                      <button
+                        className={secondaryButton}
+                        disabled={pending}
+                        onClick={() => mutation.mutate({ action: "revoke-capability", id: r.id })}
+                      >
+                        Revoke
+                      </button>
+                    ),
+                }
+              : undefined
+          }
+        />
+      )}
+      {slug === "latency" && <ErrorsSection />}
+    </div>
+  );
+}
+
+function ModuleTable({
+  slug,
+  rows,
+  extra,
+}: {
+  slug: string;
+  rows: any[];
+  extra?: { label: string; render: (row: any) => ReactNode } | undefined;
+}) {
+  const fields = FIELDS[slug] ?? [];
+  return (
+    <DataTable
+      columns={[...fields.map(([label]) => label), ...(extra ? [extra.label] : [])]}
+      empty={EMPTY[slug]}
+      rows={rows.map((r) => [
+        ...fields.map(([, key, render]) => (render ? render(r) : String(r[key] ?? "—"))),
+        ...(extra ? [extra.render(r)] : []),
+      ])}
+    />
+  );
+}
+
+function ErrorsSection() {
+  const query = useModule("errors");
+  return (
+    <section className="space-y-3">
+      <h2 className="font-display text-lg font-semibold">Provider errors and failures</h2>
+      <DataTable
+        columns={(FIELDS["errors"] ?? []).map(([label]) => label)}
+        loading={query.isLoading}
+        error={query.error}
+        onRetry={() => void query.refetch()}
+        empty={EMPTY["errors"]}
+        rows={(query.data?.rows ?? []).map((r: any) =>
+          (FIELDS["errors"] ?? []).map(([, key, render]) => (render ? render(r) : r[key])),
+        )}
+      />
+    </section>
+  );
+}
+
+function SuiteSection({
+  module,
+  title,
+}: {
+  module: "security-tests" | "attack-simulation";
+  title: string;
+}) {
+  const client = useQueryClient();
+  const run = useServerFn(runSecurityTests);
+  const query = useModule(module);
+  const roles: string[] = query.data?.workspace.roles ?? [];
+  const canAdmin = roles.some((r) => ADMIN.includes(r));
+  const canTest = canAdmin || roles.some((r) => ["security_admin", "governance_admin"].includes(r));
+  const tests = useMutation({
+    mutationFn: () => run({ data: { adversarial: module === "attack-simulation" } }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["control-plane", module] });
+    },
+  });
+  const rows: any[] = query.data?.rows ?? [];
+  const locked = (query.data as any)?.locked;
+  const subtitle =
+    module === "attack-simulation"
+      ? "Deterministic injection, extraction and exfiltration fixtures. Policy validation, not a live model penetration test."
+      : "Request and response fixtures for data protection, secrets and policy actions.";
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg font-semibold">{title}</h2>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{subtitle}</p>
+        </div>
+        {!locked && !query.isLoading && !query.error ? (
+          canTest ? (
+            <button
+              className={secondaryButton}
+              disabled={tests.isPending}
+              onClick={() => tests.mutate()}
+            >
+              {tests.isPending ? "Running…" : `Run ${title.toLowerCase()}`}
+            </button>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              A governance or security administrator can run these checks.
+            </p>
+          )
+        ) : null}
+      </div>
       {query.isLoading ? (
-        <Panel>
-          <p role="status">Loading…</p>
-        </Panel>
+        <LoadingState rows={2} />
       ) : query.error ? (
-        <Panel>
-          <p role="alert">{query.error.message}</p>
-          <button className={buttonStyle} onClick={() => query.refetch()}>
-            Retry
-          </button>
-        </Panel>
+        <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />
+      ) : locked ? (
+        <UpgradePrompt feature={locked.label} reason={locked.reason} canManageBilling={canAdmin} />
       ) : (
         <>
-          {error && (
-            <p role="alert" className="text-destructive">
-              {error.message}
+          {tests.error && (
+            <p role="alert" className="text-sm text-critical">
+              {tests.error.message}
             </p>
           )}
-          {message && <p role="status">{message}</p>}
-          {((canAgent && ["agent-registry", "agent-tools", "mcp-gateway"].includes(slug)) ||
-            (canAdmin && slug === "settings")) && (
+          {tests.data && (
             <Panel>
-              <form onSubmit={submit} className="grid max-w-xl gap-3">
-                {slug !== "agent-tools" && (
-                  <label>
-                    Name
-                    <input
-                      className={inputStyle}
-                      name="name"
-                      minLength={2}
-                      maxLength={100}
-                      required
-                      defaultValue={slug === "settings" ? query.data?.workspace.orgName : ""}
-                    />
-                  </label>
-                )}
-                {slug === "agent-registry" && (
-                  <>
-                    <label>
-                      Slug
-                      <input
-                        className={inputStyle}
-                        name="slug"
-                        pattern="[a-z0-9-]+"
-                        maxLength={80}
-                        required
-                      />
-                    </label>
-                    <label>
-                      Description
-                      <input className={inputStyle} name="description" maxLength={500} />
-                    </label>
-                  </>
-                )}
-                {slug === "mcp-gateway" && (
-                  <label>
-                    HTTPS endpoint
-                    <input
-                      className={inputStyle}
-                      name="url"
-                      type="url"
-                      placeholder="https://example.com/mcp"
-                      required
-                    />
-                  </label>
-                )}
-                {slug === "agent-tools" && (
-                  <>
-                    <label>
-                      Agent
-                      <select className={inputStyle} name="agent" required>
-                        <option value="">Select an agent</option>
-                        {(agents.data?.rows ?? []).map((a: any) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Capability
-                      <input
-                        className={inputStyle}
-                        name="capability"
-                        placeholder="documents:read"
-                        pattern="[a-z0-9:._-]+"
-                        required
-                      />
-                    </label>
-                    {agents.error && <p role="alert">Could not load agents.</p>}
-                  </>
-                )}
-                <button className={buttonStyle} disabled={pending} type="submit">
-                  {pending
-                    ? "Saving…"
-                    : slug === "settings"
-                      ? "Save name"
-                      : slug === "agent-tools"
-                        ? "Grant capability"
-                        : "Register"}
-                </button>
-              </form>
-            </Panel>
-          )}
-          {slug === "settings" && (
-            <Panel>
-              <p>Organization: {query.data?.workspace.orgName}</p>
-              <p className="mt-2 text-sm text-muted-foreground">
-                Gateway controls: authenticated membership, request and response inspection, policy
-                decisions, approval checks, atomic budget reservation and audit records. Retention
-                scheduling and regional routing are not configured.
+              <p role="status">
+                {tests.data.passed} / {tests.data.total} checks passed.
               </p>
+              <TestCases cases={tests.data.cases} />
             </Panel>
           )}
-          {suite && (
-            <>
-              {canTest ? (
-                <button className={buttonStyle} disabled={pending} onClick={() => tests.mutate()}>
-                  {tests.isPending ? "Running…" : "Run policy checks"}
-                </button>
-              ) : (
-                <p>A governance or security administrator can run these checks.</p>
-              )}
-              {tests.data && (
-                <Panel>
-                  <p role="status">
-                    {tests.data.passed} / {tests.data.total} checks passed.
-                  </p>
-                  <TestCases cases={tests.data.cases} />
-                </Panel>
-              )}
-              <h2 className="font-semibold">Saved runs</h2>
-              {!rows.length && <Panel>No policy test runs recorded yet.</Panel>}
-              {rows.map((r) => (
-                <Panel key={r.id}>
-                  <details>
-                    <summary className="cursor-pointer">
-                      {new Date(r.created_at).toLocaleString()} · {r.result} ·{" "}
-                      {r.metadata?.passed ?? 0}/{r.metadata?.total ?? 0}
-                    </summary>
-                    <TestCases cases={r.metadata?.cases ?? []} />
-                  </details>
-                </Panel>
-              ))}
-            </>
-          )}
-          {!suite && fields.length > 0 && (
-            <DataTable
-              columns={[...fields.map(([label]) => label), ...(actions ? ["Action"] : [])]}
-              rows={rows.map((r) => [
-                ...fields.map(([, key]) =>
-                  key === "agent_name"
-                    ? (r.agents?.name ?? r.agent_id)
-                    : key === "created_at" || key === "last_seen"
-                      ? new Date(r[key]).toLocaleString()
-                      : key === "active"
-                        ? r[key]
-                          ? "Active"
-                          : "Not currently seen"
-                        : String(r[key] ?? "—"),
-                ),
-                ...(actions
-                  ? [
-                      slug === "agent-registry" ? (
-                        <div className="flex gap-2">
-                          {["draft", "suspended", "archived"]
-                            .filter((s) => s !== r.status)
-                            .map((status) => (
-                              <button
-                                key={status}
-                                className={buttonStyle}
-                                disabled={pending}
-                                onClick={() =>
-                                  mutation.mutate({
-                                    action: "agent-status",
-                                    id: r.id,
-                                    status: status as "draft" | "suspended" | "archived",
-                                  })
-                                }
-                              >
-                                {humanize(status)}
-                              </button>
-                            ))}
-                        </div>
-                      ) : slug === "agent-tools" ? (
-                        <button
-                          className={buttonStyle}
-                          disabled={pending}
-                          onClick={() => mutation.mutate({ action: "revoke-capability", id: r.id })}
-                        >
-                          Revoke
-                        </button>
-                      ) : (
-                        <button
-                          className={buttonStyle}
-                          disabled={pending}
-                          onClick={() =>
-                            mutation.mutate({
-                              action: "finding-status",
-                              id: r.id,
-                              status: r.status === "resolved" ? "open" : "resolved",
-                            })
-                          }
-                        >
-                          {r.status === "resolved" ? "Reopen" : "Resolve"}
-                        </button>
-                      ),
-                    ]
-                  : []),
-              ])}
-            />
+          {!rows.length ? (
+            <Panel className="text-sm text-muted-foreground">No saved runs yet.</Panel>
+          ) : (
+            rows.map((r) => (
+              <Panel key={r.id}>
+                <details>
+                  <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm">
+                    <span>{when(r.created_at)}</span>
+                    <StatusBadge value={String(r.result ?? "")} />
+                    <span className="tabular-nums text-muted-foreground">
+                      {r.metadata?.passed ?? 0}/{r.metadata?.total ?? 0} passed
+                    </span>
+                  </summary>
+                  <TestCases cases={r.metadata?.cases ?? []} />
+                </details>
+              </Panel>
+            ))
           )}
         </>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -437,7 +592,13 @@ function TestCases({ cases }: { cases: any[] }) {
     <div className="mt-4">
       <DataTable
         columns={["Case", "Stage", "Expected", "Actual", "Result"]}
-        rows={cases.map((c) => [c.name, c.stage, c.expected, c.actual, c.passed ? "PASS" : "FAIL"])}
+        rows={cases.map((c) => [
+          c.name,
+          c.stage,
+          c.expected,
+          c.actual,
+          <StatusBadge value={c.passed ? "pass" : "fail"} label={c.passed ? "Pass" : "Fail"} />,
+        ])}
       />
     </div>
   );

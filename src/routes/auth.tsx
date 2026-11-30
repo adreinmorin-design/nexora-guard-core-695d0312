@@ -2,16 +2,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { authErrorMessage } from "@/lib/auth-error-message";
+import { safeNextPath } from "@/lib/safe-next";
 
 export const Route = createFileRoute("/auth")({
   validateSearch: (search: Record<string, unknown>): { next: string; recovery?: boolean } => ({
-    next:
-      typeof search["next"] === "string" &&
-      /^(?:\/email|\/connect-agent(?:\?code=[A-Fa-f0-9]{10})?|\/admin\/billing(?:\?plan=(?:solo|team|enterprise))?)$/.test(
-        search["next"],
-      )
-        ? search["next"]
-        : "/overview",
+    next: safeNextPath(search["next"]),
     ...(search["recovery"] === "1" || search["recovery"] === true ? { recovery: true } : {}),
   }),
   head: () => ({

@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
-  ENTITLEMENT_LABELS,
-  planAllowsEntitlement,
+  entitlementDenial,
+  type EntitlementDenial,
   type EntitlementKey,
   type EntitlementPlan,
 } from "./entitlements";
@@ -42,11 +42,15 @@ export async function requireOrgEntitlement(
   entitlement: EntitlementKey,
 ): Promise<EntitlementState> {
   const state = await getOrgEntitlementState(orgId);
-  if (!state.active) {
-    throw new Error("An active NEXORA subscription is required for this feature.");
-  }
-  if (!planAllowsEntitlement(state.plan, entitlement)) {
-    throw new Error(`${ENTITLEMENT_LABELS[entitlement]} requires the Team or Enterprise tier.`);
-  }
+  const denial = entitlementDenial(state, entitlement);
+  if (denial) throw new Error(denial.message);
   return state;
+}
+
+/** Same verdict as requireOrgEntitlement, returned instead of thrown. */
+export async function checkOrgEntitlement(
+  orgId: string,
+  entitlement: EntitlementKey,
+): Promise<EntitlementDenial | null> {
+  return entitlementDenial(await getOrgEntitlementState(orgId), entitlement);
 }

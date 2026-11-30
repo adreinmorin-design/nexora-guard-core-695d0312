@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { ensureWorkspace } from "@/lib/nexora.functions";
 import { AppShell } from "@/components/nexora/AppShell";
+import { WorkspaceProvider } from "@/components/nexora/workspace-context";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
@@ -76,8 +77,10 @@ function AuthenticatedLayout() {
   }
 
   return (
-    <AppShell org={data.orgName} roles={data.roles} email={user?.email ?? null}>
-      <Outlet />
-    </AppShell>
+    <WorkspaceProvider value={{ orgId: data.orgId, orgName: data.orgName, roles: data.roles }}>
+      <AppShell org={data.orgName} roles={data.roles} email={user?.email ?? null}>
+        <Outlet />
+      </AppShell>
+    </WorkspaceProvider>
   );
 }

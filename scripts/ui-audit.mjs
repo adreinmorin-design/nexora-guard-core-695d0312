@@ -2,7 +2,7 @@
 // Read-only UI audit of the NEXORA console.
 //
 // Signs in through the real /auth form (unless --skip-login), visits every page listed in the
-// AppShell navigation plus any authenticated route file that the navigation does not link to,
+// Console navigation (src/components/nexora/nav.ts) plus any authenticated route file that the navigation does not link to,
 // and records what each page actually renders. It only navigates: the one form it submits is
 // sign-in, and the only control it clicks is the mobile "Toggle navigation" button.
 //
@@ -84,21 +84,21 @@ function parseArgs(argv) {
 // ---------------------------------------------------------------------------------------------
 
 export function parseNav(source) {
+  // src/components/nexora/nav.ts declares one grouped list: NAV_GROUPS = [{ group, items: [{ label, to }] }].
+  const block = source.match(/const NAV_GROUPS[^=]*=\s*\[([\s\S]*?)\n\];/);
+  if (!block) throw new Error("NAV_GROUPS not found in src/components/nexora/nav.ts");
   const items = [];
-  const primary = source.match(/const PRIMARY_NAV[^=]*=\s*\[([\s\S]*?)\];/);
-  if (!primary) throw new Error("PRIMARY_NAV not found in AppShell.tsx");
-  for (const m of primary[1].matchAll(/label:\s*"([^"]+)",\s*to:\s*"([^"]+)"/g)) {
-    items.push({ group: "Core", label: m[1], to: m[2] });
-  }
-  const advanced = source.match(/const ADVANCED_NAV[^=]*=\s*\[([\s\S]*?)\n\];/);
-  if (!advanced) throw new Error("ADVANCED_NAV not found in AppShell.tsx");
-  let group = "Advanced";
-  for (const m of advanced[1].matchAll(
-    /group:\s*"([^"]+)"|label:\s*"([^"]+)",\s*to:\s*"([^"]+)"/g,
-  )) {
+  let group = null;
+  const pattern =
+    /group:\s*"([^"]+)"|label:\s*"([^"]+)",\s*to:\s*"([^"]+)"(?:,\s*also:\s*\[([^\]]*)\])?/g;
+  for (const m of block[1].matchAll(pattern)) {
     if (m[1]) group = m[1];
-    else items.push({ group, label: m[2], to: m[3] });
+    else if (group) {
+      const also = [...(m[4] ?? "").matchAll(/"([^"]+)"/g)].map((a) => a[1]);
+      items.push({ group, label: m[2], to: m[3], also });
+    } else throw new Error(`Nav item "${m[2]}" is outside a group`);
   }
+  if (items.length === 0) throw new Error("NAV_GROUPS has no items");
   return items;
 }
 
@@ -109,7 +109,7 @@ function fileToPath(file) {
 }
 
 export function discoverRoutes(root = ROOT) {
-  const nav = parseNav(readFileSync(path.join(root, "src/components/nexora/AppShell.tsx"), "utf8"));
+  const nav = parseNav(readFileSync(path.join(root, "src/components/nexora/nav.ts"), "utf8"));
   const authDir = path.join(root, "src/routes/_authenticated");
   const authFiles = readdirSync(authDir).filter((f) => f.endsWith(".tsx") && f !== "route.tsx");
   const authPaths = authFiles.filter((f) => !f.includes("$")).map(fileToPath);
@@ -122,14 +122,19 @@ export function discoverRoutes(root = ROOT) {
     seen.add(entry.path);
     authenticated.push(entry);
   };
-  add({ path: "/overview", label: "Overview", group: "Core", kind: "nav" });
+  add({ path: "/overview", label: "Overview", group: "Monitor", kind: "nav" });
   for (const item of nav) {
     add({ path: item.to, label: item.label, group: item.group, kind: "nav" });
   }
+  // Routes folded into a nav section (tabs or legacy redirects) must keep working.
+  for (const item of nav) {
+    for (const p of item.also)
+      add({ path: p, label: `${item.label} (${p})`, group: "Section", kind: "alias" });
+  }
+
   for (const p of authPaths.sort()) {
     add({ path: p, label: p, group: "Unlinked", kind: "unlinked" });
   }
-
   // A nav link is dead when no route file serves it. Dynamic routes are matched by prefix.
   for (const entry of authenticated) {
     const servedStatic = authPaths.includes(entry.path);

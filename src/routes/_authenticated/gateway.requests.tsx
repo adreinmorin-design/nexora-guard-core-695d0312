@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
@@ -16,7 +16,14 @@ import {
 import { FailureSummary } from "@/components/nexora/FailureSummary";
 import { isFailedRequest } from "@/lib/nexora/failure-evidence";
 
+type Actor = "all" | "agent" | "user";
+
 export const Route = createFileRoute("/_authenticated/gateway/requests")({
+  // ?actor=agent replaces the former Agent tasks page (/module/agent-tasks redirects here).
+  validateSearch: (search: Record<string, unknown>): { actor?: Actor } =>
+    search["actor"] === "agent" || search["actor"] === "user"
+      ? { actor: search["actor"] as Actor }
+      : {},
   head: () => ({
     meta: [
       { title: "Requests — NEXORA AI Gateway" },
@@ -36,35 +43,76 @@ export const Route = createFileRoute("/_authenticated/gateway/requests")({
 
 function Requests() {
   const fn = useServerFn(listRequests);
+  const { actor = "all" } = Route.useSearch();
+  const navigate = useNavigate({ from: "/gateway/requests" });
   const [filter, setFilter] = useState("ALL");
   const [selected, setSelected] = useState<any>(null);
-  const { data } = useQuery({ queryKey: ["requests"], queryFn: () => fn({}) });
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: ["requests"],
+    queryFn: () => fn({}),
+  });
 
-  const rows = ((data ?? []) as any[]).filter((r) => filter === "ALL" || r.decision === filter);
+  const all = (data ?? []) as any[];
+  const rows = all.filter(
+    (r) =>
+      (filter === "ALL" || r.decision === filter) &&
+      (actor === "all" ||
+        (actor === "agent" ? r.actor_type === "agent" : r.actor_type !== "agent")),
+  );
 
   return (
     <div>
       <PageHeader
         title="Requests"
-        subtitle="Request records are append-only and scoped to your organization."
+        description="Every governed request with its decision, policy, tokens, cost and latency. Records are append-only and scoped to your organization."
         actions={
-          <div className="flex items-center gap-2">
+          <>
             <select
+              aria-label="Source"
+              value={actor}
+              onChange={(e) =>
+                void navigate({
+                  search: e.target.value === "all" ? {} : { actor: e.target.value as Actor },
+                  replace: true,
+                })
+              }
+              className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
+            >
+              <option value="all">All sources</option>
+              <option value="agent">Agents</option>
+              <option value="user">Console users</option>
+            </select>
+            <select
+              aria-label="Decision"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
             >
               {["ALL", "ALLOW", "LOG", "REDACT", "REQUIRE_APPROVAL", "BLOCK"].map((d) => (
-                <option key={d}>{d}</option>
+                <option key={d} value={d}>
+                  {d === "ALL" ? "All decisions" : d.replace(/_/g, " ")}
+                </option>
               ))}
             </select>
             <ExportRecords defaultDataset="requests" />
-          </div>
+          </>
         }
       />
 
       <DataTable
         columns={["Time", "Decision", "Model", "Provider", "Tokens", "Cost", "Latency", "Reason"]}
+        loading={isLoading}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={
+          all.length === 0
+            ? {
+                title: "No requests yet",
+                body: "Send a prompt from the Playground or connect an agent to see governed traffic here.",
+                action: { label: "Open Playground", to: "/gateway/playground" },
+              }
+            : { title: "No requests match these filters" }
+        }
         rows={rows.map((r) => [
           <span className="font-mono text-xs">{new Date(r.created_at).toLocaleString()}</span>,
           <Tag value={r.decision} kind="decision" />,
