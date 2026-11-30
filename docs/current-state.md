@@ -308,5 +308,6 @@ schema changes, subscription overrides or backend cutover were performed.
   belongs to another account, for every signup path (UI, Auth API, invites, admin API). Supabase
   returns this as HTTP 500 "Database error saving new user"; `/auth` shows a non-enumerating
   message. The Live Tenant Isolation Proof now takes two distinct real mailboxes as required
-  `email_a` / `email_b` inputs, because `+nxproof` aliases are refused. PGlite tests pass; not
-  applied live. **IMPLEMENTED**, **NOT_VERIFIED**.
+  `email_a` / `email_b` inputs, because `+nxproof` aliases are refused. PGlite tests pass. Applied to
+  Nexora Guard on 2026-11-30 and the trigger verified enabled (**DEPLOYED**). A live alias signup
+  rejection has not been exercised yet (**NOT_VERIFIED**).

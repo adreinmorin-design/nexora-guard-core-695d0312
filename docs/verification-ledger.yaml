@@ -727,7 +727,7 @@ verification_session_2026_11_25:
     earlier_failures: "05:32Z gemini-2.5-flash upstream 404 (retired model, 0 cost); 05:35Z gemini-flash-latest timed out after 30s (reservation retained by design)."
   one_account_per_email:
     migration_applied_live: "20261130000100_one_account_per_email applied to Nexora Guard 2026-11-30 (1 existing user, no duplicates). Read-only SQL: trigger nexora_one_account_per_email enabled on auth.users; normalize('A.B+promo@GoogleMail.com')=ab@gmail.com, normalize('a.b+x@example.com')=a.b@example.com; functions not executable by anon/authenticated; 28 migrations recorded. A live alias signup rejection has not been exercised yet."
-    status: IMPLEMENTED
+    status: DEPLOYED
     verification_status: NOT_VERIFIED
     scope: "Migration 20261130000100_one_account_per_email.sql: private.nexora_normalize_email(text) (lowercase, trim, strip +suffix for every domain; gmail.com/googlemail.com drop local-part dots and map to gmail.com) and a BEFORE INSERT OR UPDATE OF email trigger on auth.users (private SECURITY DEFINER, search_path='') that raises 23505 'An account already exists for this email address' when another auth.users row has the same normalized email, serialized by pg_advisory_xact_lock per normalized address. NULL/empty emails are ignored; updates that keep the normalized email are allowed, so pre-existing alias duplicates are not touched. No index or constraint on auth.users. /auth maps Supabase's 'Database error saving new user' to a non-enumerating message (src/lib/auth-error-message.ts)."
     evidence:
@@ -735,4 +735,4 @@ verification_session_2026_11_25:
       - "Mutation checks: removing the plus-stripping failed both new tests; removing CREATE TRIGGER failed the trigger test. Migration restored."
       - "tests/auth-runtime.test.mjs: 'Database error saving new user' maps to the generic signup message; other messages unchanged."
       - "Concurrency is not exercised: PGlite has a single connection. The advisory-lock serialization is reasoned, not tested."
-    blocker: "Migration not applied to any live database (owner applies). Live proof needs: an alias signup through /auth/v1/signup refused with HTTP 500 'Database error saving new user', a distinct mailbox accepted, and the /auth page showing the mapped message. The Live Tenant Isolation Proof now requires two distinct real mailboxes (email_a, email_b inputs)."
+    blocker: "Applied to Nexora Guard 2026-11-30 (see migration_applied_live); trigger enforcement in production is in place but not yet exercised end to end. Live proof needs: an alias signup through /auth/v1/signup refused with HTTP 500 'Database error saving new user', a distinct mailbox accepted, and the /auth page showing the mapped message. The Live Tenant Isolation Proof now requires two distinct real mailboxes (email_a, email_b inputs)."
