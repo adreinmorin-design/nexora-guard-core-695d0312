@@ -107,7 +107,7 @@ function LiveExecutionControl() {
     <div className="mx-auto w-full max-w-7xl">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <PageHeader
-          title="Live Agent Execution Control"
+          title="Live execution"
           subtitle="Follow a governed request from identity to audit. This view is driven by real server-side execution events, not a UI simulation."
         />
         <div className="flex items-center gap-2">

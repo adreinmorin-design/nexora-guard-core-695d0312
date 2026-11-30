@@ -228,7 +228,7 @@ export const PLANS: readonly Plan[] = [
         {
           title: "Review integrations",
           description: "Identify the external systems that should connect to NEXORA.",
-          href: "/module/integrations",
+          href: "/integrations",
         },
         {
           title: "Review audit requirements",

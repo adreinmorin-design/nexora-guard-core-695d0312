@@ -2,7 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { listCatalog } from "@/lib/nexora.functions";
-import { DataTable, PageHeader, Tag } from "@/components/nexora/primitives";
+import { DataTable, PageHeader, StatusBadge } from "@/components/nexora/primitives";
+import { CATALOG_TABS } from "@/components/nexora/sections";
 
 export const Route = createFileRoute("/_authenticated/gateway/providers")({
   head: () => ({
@@ -24,31 +25,47 @@ export const Route = createFileRoute("/_authenticated/gateway/providers")({
 
 function Providers() {
   const fn = useServerFn(listCatalog);
-  const { data, error, isLoading } = useQuery({ queryKey: ["catalog"], queryFn: () => fn({}) });
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: ["catalog"],
+    queryFn: () => fn({}),
+  });
   const providers = (data?.providers ?? []) as any[];
 
   return (
     <div>
       <PageHeader
-        title="Providers"
-        subtitle="OpenAI, Anthropic and Google use native adapters. Other vendors use the OpenAI-compatible adapter when a base URL and server credential are configured."
+        title="Models & providers"
+        description="OpenAI, Anthropic and Google use native adapters. Other vendors use the OpenAI-compatible adapter when a base URL and server credential are configured."
+        tabs={CATALOG_TABS}
       />
-      {isLoading && <p role="status">Loading provider status…</p>}
-      {error && <p role="alert">{error.message}</p>}
       <DataTable
-        columns={["Provider", "Vendor", "Adapter", "Credentials", "Server variable", "Status"]}
+        columns={[
+          "Provider",
+          "Vendor",
+          "Adapter",
+          "Server credential",
+          "Server variable",
+          "Status",
+        ]}
+        loading={isLoading}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={{ title: "No providers registered" }}
         rows={providers.map((p) => [
           p.name,
           <span className="font-mono text-xs">{p.vendor}</span>,
           p.adapter,
-          <Tag value={p.credential_state} />,
+          <StatusBadge
+            value={p.credential_state}
+            label={p.credential_state === "CONFIGURED" ? "Configured" : "Not configured"}
+          />,
           <span className="font-mono text-[10px]">{p.credential_variable}</span>,
-          <Tag value={p.status} />,
+          <StatusBadge value={p.status} />,
         ])}
       />
       <p className="mt-4 text-xs text-muted-foreground">
-        CONFIGURED means the server can see a credential, not that the provider accepted it or that
-        a model is entitled. Run a governed request after configuring a model.
+        Configured means the server holds a credential, not that the provider accepted it or that a
+        model is entitled. Run a governed request to prove access.
       </p>
     </div>
   );

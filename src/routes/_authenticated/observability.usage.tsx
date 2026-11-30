@@ -72,7 +72,7 @@ function Usage() {
   return (
     <div>
       <PageHeader
-        title="Usage & Cost"
+        title="Usage & cost"
         subtitle="Spend is derived from registered model pricing and provider-reported token counts, never from client input."
       />
       <div className="mb-4 grid gap-3 sm:grid-cols-4">
@@ -85,6 +85,14 @@ function Usage() {
         <Metric label="Avg latency" value={`${t?.avgLatency ?? 0} ms`} />
       </div>
       <DataTable
+        loading={requests.isLoading}
+        error={requests.error}
+        onRetry={() => void requests.refetch()}
+        empty={{
+          title: "No usage yet",
+          body: "Usage and cost appear after the first governed request.",
+          action: { label: "Open Playground", to: "/gateway/playground" },
+        }}
         columns={["Model", "Calls", "Input tokens", "Output tokens", "Cost", "Avg latency"]}
         rows={models.map((m) => [
           <span className="font-mono text-xs">{m.model}</span>,

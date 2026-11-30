@@ -25,18 +25,29 @@ export const Route = createFileRoute("/_authenticated/audit")({
 
 function Audit() {
   const fn = useServerFn(listAudit);
-  const { data } = useQuery({ queryKey: ["audit"], queryFn: () => fn({}) });
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: ["audit"],
+    queryFn: () => fn({}),
+  });
   const rows = (data ?? []) as any[];
 
   return (
     <div>
       <PageHeader
-        title="Audit Log"
+        title="Audit log"
         subtitle="Audit records cannot be updated or deleted — the database denies both operations for every role. Showing the newest 200; use Export for a full date range."
         actions={<ExportRecords defaultDataset="audit" />}
       />
       <DataTable
         columns={["Time", "Actor", "Action", "Resource", "Decision", "Risk", "Result", "Source"]}
+        loading={isLoading}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={{
+          title: "No audit events yet",
+          body: "Every governed request, policy change and administrative action is recorded here.",
+          action: { label: "Open Playground", to: "/gateway/playground" },
+        }}
         rows={rows.map((e) => [
           <span className="font-mono text-xs">{new Date(e.created_at).toLocaleString()}</span>,
           <span className="font-mono text-xs">{e.actor_type}</span>,

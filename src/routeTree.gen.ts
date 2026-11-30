@@ -22,6 +22,7 @@ import { Route as AuthenticatedAuditRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedConnectAgentRouteImport } from './routes/_authenticated/connect-agent'
 import { Route as AuthenticatedEmailRouteImport } from './routes/_authenticated/email'
 import { Route as AuthenticatedExecutionControlRouteImport } from './routes/_authenticated/execution-control'
+import { Route as AuthenticatedIntegrationsRouteImport } from './routes/_authenticated/integrations'
 import { Route as AuthenticatedOverviewRouteImport } from './routes/_authenticated/overview'
 import { Route as ApiAgentRouteImport } from './routes/api.agent'
 import { Route as ApiExportRouteImport } from './routes/api.export'
@@ -111,6 +112,12 @@ const AuthenticatedExecutionControlRoute =
   AuthenticatedExecutionControlRouteImport.update({
     id: '/execution-control',
     path: '/execution-control',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedIntegrationsRoute =
+  AuthenticatedIntegrationsRouteImport.update({
+    id: '/integrations',
+    path: '/integrations',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOverviewRoute = AuthenticatedOverviewRouteImport.update({
@@ -253,6 +260,7 @@ export interface FileRoutesByFullPath {
   '/connect-agent': typeof AuthenticatedConnectAgentRoute
   '/email': typeof AuthenticatedEmailRoute
   '/execution-control': typeof AuthenticatedExecutionControlRoute
+  '/integrations': typeof AuthenticatedIntegrationsRoute
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
   '/api/export': typeof ApiExportRoute
@@ -290,6 +298,7 @@ export interface FileRoutesByTo {
   '/connect-agent': typeof AuthenticatedConnectAgentRoute
   '/email': typeof AuthenticatedEmailRoute
   '/execution-control': typeof AuthenticatedExecutionControlRoute
+  '/integrations': typeof AuthenticatedIntegrationsRoute
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
   '/api/export': typeof ApiExportRoute
@@ -329,6 +338,7 @@ export interface FileRoutesById {
   '/_authenticated/connect-agent': typeof AuthenticatedConnectAgentRoute
   '/_authenticated/email': typeof AuthenticatedEmailRoute
   '/_authenticated/execution-control': typeof AuthenticatedExecutionControlRoute
+  '/_authenticated/integrations': typeof AuthenticatedIntegrationsRoute
   '/_authenticated/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
   '/api/export': typeof ApiExportRoute
@@ -368,6 +378,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/email'
     | '/execution-control'
+    | '/integrations'
     | '/overview'
     | '/api/agent'
     | '/api/export'
@@ -405,6 +416,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/email'
     | '/execution-control'
+    | '/integrations'
     | '/overview'
     | '/api/agent'
     | '/api/export'
@@ -443,6 +455,7 @@ export interface FileRouteTypes {
     | '/_authenticated/connect-agent'
     | '/_authenticated/email'
     | '/_authenticated/execution-control'
+    | '/_authenticated/integrations'
     | '/_authenticated/overview'
     | '/api/agent'
     | '/api/export'
@@ -575,6 +588,13 @@ declare module '@tanstack/react-router' {
       path: '/execution-control'
       fullPath: '/execution-control'
       preLoaderRoute: typeof AuthenticatedExecutionControlRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/integrations': {
+      id: '/_authenticated/integrations'
+      path: '/integrations'
+      fullPath: '/integrations'
+      preLoaderRoute: typeof AuthenticatedIntegrationsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/overview': {
@@ -748,6 +768,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedConnectAgentRoute: typeof AuthenticatedConnectAgentRoute
   AuthenticatedEmailRoute: typeof AuthenticatedEmailRoute
   AuthenticatedExecutionControlRoute: typeof AuthenticatedExecutionControlRoute
+  AuthenticatedIntegrationsRoute: typeof AuthenticatedIntegrationsRoute
   AuthenticatedOverviewRoute: typeof AuthenticatedOverviewRoute
   AuthenticatedAdminAiControlRoute: typeof AuthenticatedAdminAiControlRoute
   AuthenticatedAdminBillingRoute: typeof AuthenticatedAdminBillingRoute
@@ -771,6 +792,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedConnectAgentRoute: AuthenticatedConnectAgentRoute,
   AuthenticatedEmailRoute: AuthenticatedEmailRoute,
   AuthenticatedExecutionControlRoute: AuthenticatedExecutionControlRoute,
+  AuthenticatedIntegrationsRoute: AuthenticatedIntegrationsRoute,
   AuthenticatedOverviewRoute: AuthenticatedOverviewRoute,
   AuthenticatedAdminAiControlRoute: AuthenticatedAdminAiControlRoute,
   AuthenticatedAdminBillingRoute: AuthenticatedAdminBillingRoute,

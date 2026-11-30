@@ -3,7 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { getOverview } from "@/lib/nexora.functions";
-import { Metric, PageHeader, Panel, Tag } from "@/components/nexora/primitives";
+import {
+  ErrorState,
+  LoadingState,
+  Metric,
+  PageHeader,
+  Panel,
+  Tag,
+  primaryButton,
+  secondaryButton,
+} from "@/components/nexora/primitives";
 import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
 
@@ -28,15 +37,45 @@ export const Route = createFileRoute("/_authenticated/overview")({
 function Overview() {
   const fn = useServerFn(getOverview);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["overview"],
     queryFn: () => fn({}),
     retry: false,
   });
 
-  if (isLoading) return <p className="text-sm text-muted-foreground">Loading overview…</p>;
+  const header = (
+    <PageHeader
+      title="Overview"
+      description="Your AI security, usage and spend in one place."
+      actions={
+        <>
+          <Link to="/gateway/playground" className={primaryButton}>
+            Run a request
+          </Link>
+          <Link to="/integrations" className={secondaryButton}>
+            Integrate an app
+          </Link>
+          <Link to="/connect-agent" className={secondaryButton}>
+            Connect agent
+          </Link>
+        </>
+      }
+    />
+  );
+  if (isLoading)
+    return (
+      <div className="mx-auto w-full max-w-7xl">
+        {header}
+        <LoadingState label="Loading overview…" />
+      </div>
+    );
   if (error)
-    return <p className="text-sm text-critical">Could not load overview: {String(error)}</p>;
+    return (
+      <div className="mx-auto w-full max-w-7xl">
+        {header}
+        <ErrorState message="The overview could not be loaded." onRetry={() => void refetch()} />
+      </div>
+    );
   if (!data) return null;
 
   const t = data.totals;
@@ -44,24 +83,7 @@ function Overview() {
 
   return (
     <div className="mx-auto w-full max-w-7xl">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <PageHeader title="Overview" subtitle="Your AI security, usage and spend in one place." />
-        <div className="flex flex-wrap gap-2">
-          <Link
-            to="/gateway/playground"
-            className="rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-          >
-            Run a request
-          </Link>
-          <Link
-            to="/connect-agent"
-            search={{ code: "" }}
-            className="rounded-md border border-border px-3.5 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            Connect agent
-          </Link>
-        </div>
-      </div>
+      {header}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Requests" value={t.requests} hint="last 30 days" />
@@ -103,9 +125,14 @@ function Overview() {
           <div className="mt-5 flex h-44 items-end gap-1">
             {data.traffic.length === 0 ? (
               <div className="grid h-full w-full place-items-center rounded-lg border border-dashed border-border">
-                <p className="max-w-xs text-center text-sm text-muted-foreground">
-                  No traffic yet. Run a request from the Playground to see activity here.
-                </p>
+                <div className="text-center">
+                  <p className="max-w-xs text-sm text-muted-foreground">
+                    No traffic yet. Run a request from the Playground to see activity here.
+                  </p>
+                  <Link to="/gateway/playground" className={cn(secondaryButton, "mt-3")}>
+                    Open Playground
+                  </Link>
+                </div>
               </div>
             ) : (
               data.traffic.map((d) => (
@@ -217,6 +244,13 @@ function Overview() {
             </Panel>
           </div>
         ) : null}
+        <p className="mt-4 text-xs text-muted-foreground">
+          Looking for ways to cut AI cost and cycle time safely? Read the{" "}
+          <Link to="/ai-efficiency" className="text-primary hover:underline">
+            AI efficiency playbook
+          </Link>
+          .
+        </p>
       </div>
     </div>
   );

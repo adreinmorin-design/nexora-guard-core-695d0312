@@ -2,7 +2,15 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { decideApproval, listApprovals } from "@/lib/nexora.functions";
-import { EmptyState, PageHeader, Panel, Tag } from "@/components/nexora/primitives";
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  Panel,
+  StatusBadge,
+  Tag,
+} from "@/components/nexora/primitives";
 
 export const Route = createFileRoute("/_authenticated/approvals")({
   head: () => ({
@@ -27,7 +35,10 @@ function Approvals() {
   const decideFn = useServerFn(decideApproval);
   const queryClient = useQueryClient();
 
-  const { data } = useQuery({ queryKey: ["approvals"], queryFn: () => listFn({}) });
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: ["approvals"],
+    queryFn: () => listFn({}),
+  });
   const approvals = (data?.approvals ?? []) as any[];
   const canDecide = data?.canDecide ?? false;
 
@@ -48,10 +59,15 @@ function Approvals() {
         subtitle="Approval requests are created by the gateway before any provider call. A requester can never approve their own request."
       />
 
-      {approvals.length === 0 ? (
+      {isLoading ? (
+        <LoadingState />
+      ) : error ? (
+        <ErrorState message={error.message} onRetry={() => void refetch()} />
+      ) : approvals.length === 0 ? (
         <EmptyState
           title="No approval requests"
           body="When a request matches a REQUIRE_APPROVAL policy, it is held here instead of reaching a provider."
+          action={{ label: "Review policies", to: "/governance/policies" }}
         />
       ) : (
         <div className="space-y-3">
@@ -62,7 +78,7 @@ function Approvals() {
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-display text-base font-semibold">{a.action}</h3>
                     <Tag value={a.risk} kind="severity" />
-                    <Tag value={a.status} />
+                    <StatusBadge value={a.status} />
                   </div>
                   <p className="mt-1 text-sm text-muted-foreground">{a.reason}</p>
                   <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-xs">

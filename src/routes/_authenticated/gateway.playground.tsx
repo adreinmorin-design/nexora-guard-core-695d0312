@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
@@ -55,7 +55,7 @@ function Playground() {
   return (
     <div>
       <PageHeader
-        title="Gateway Playground"
+        title="Playground"
         subtitle="Every request passes authentication, tenant resolution, inspection, policy evaluation, budget checks and audit before any provider is contacted."
       />
 
@@ -96,10 +96,24 @@ function Playground() {
           >
             {run.isPending ? "Evaluating…" : "Submit through gateway"}
           </button>
-          {!models.length ? (
+          {catalog.isLoading ? (
+            <p role="status" className="mt-3 text-sm text-muted-foreground">
+              Loading models…
+            </p>
+          ) : catalog.error ? (
+            <p role="alert" className="mt-3 text-sm text-critical">
+              Models could not be loaded.{" "}
+              <button className="underline" onClick={() => void catalog.refetch()}>
+                Retry
+              </button>
+            </p>
+          ) : !models.length ? (
             <p className="mt-3 text-sm text-warning">
-              No executable provider is configured. Add a server-side provider credential before
-              submitting live traffic.
+              No model is ready to run: a model must be active and its provider key configured on
+              the server.{" "}
+              <Link to="/gateway/models" className="underline">
+                Review models & providers
+              </Link>
             </p>
           ) : null}
           {run.error ? (

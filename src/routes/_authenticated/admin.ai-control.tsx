@@ -133,7 +133,7 @@ function AdminAiControl() {
     <div className="mx-auto w-full max-w-7xl">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <PageHeader
-          title="AI Administration"
+          title="AI control"
           subtitle="Organization-owner controls for every governed AI execution path."
         />
         <Link

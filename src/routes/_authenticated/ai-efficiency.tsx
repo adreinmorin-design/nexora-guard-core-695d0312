@@ -58,7 +58,7 @@ function Efficiency() {
   return (
     <div>
       <PageHeader
-        title="AI Efficiency Playbook"
+        title="AI efficiency playbook"
         subtitle="Use AI to reduce cycle time and operating cost while preserving security, quality and human accountability."
       />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

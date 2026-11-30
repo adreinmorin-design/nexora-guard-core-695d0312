@@ -20,16 +20,22 @@ If either secret or the target is missing, the workflow ends with a notice and d
 The email is masked in logs; the password is never printed. The email is also masked in
 screenshots and removed from the report text.
 
-Use an account with the role whose view you want to see. Administrator-only and paid-plan
-pages show an error message for other roles or plans; that is recorded, not hidden.
+Use an account with the role whose view you want to see. The Admin nav group is hidden for
+non-admin roles (a UI convenience; the server still checks every role), but the audit visits
+its pages anyway, so a non-admin run records how those pages refuse access. Plan-gated
+modules show an upgrade prompt on plans without the feature.
 
 ## What it does
 
 1. Signs in through the real `/auth` form (`#email`, `#password`, the submit button) and waits
    for the console shell. If sign-in fails, the alert text is recorded and the run exits 1.
-2. Builds the page list from `src/components/nexora/AppShell.tsx` (every nav `to` path) plus
-   `/overview`. Any file in `src/routes/_authenticated/` that is not in the nav is added and
-   flagged **unlinked**. Public pages (`/`, `/auth`, `/pricing`, ...) are included too.
+2. Builds the page list from `NAV_GROUPS` in `src/components/nexora/nav.ts` (every nav `to`
+   path, grouped Monitor / Build / Govern / Insights / Admin) plus `/overview`. Routes folded
+   into a nav section (each item's `also` list: route-backed tabs and legacy `/module/<slug>`
+   redirects) are added as **Section** entries so old deep links are checked too. Any file in
+   `src/routes/_authenticated/` that is in neither list is added and flagged **unlinked**.
+   Public pages (`/`, `/auth`, `/pricing`, ...) are included too. `tests/routes.test.mjs`
+   parses the same file and fails if a nav link or section route has no route file.
 3. For each page: navigates, waits for network idle (20 s by default) and for the workspace or
    module loading screens to clear, then takes a full-page screenshot.
 4. Takes 390x844 screenshots of `/overview` and of the open mobile sidebar.

@@ -15,14 +15,14 @@ import {
   type ConnectionScope,
 } from "@/lib/nexora/connection-scopes";
 import { Metric, PageHeader, Panel, Tag } from "@/components/nexora/primitives";
+import { AGENT_TABS } from "@/components/nexora/sections";
 
 export const Route = createFileRoute("/_authenticated/connect-agent")({
-  validateSearch: (search: Record<string, unknown>) => ({
-    code:
-      typeof search["code"] === "string" && /^[A-Fa-f0-9]{10}$/.test(search["code"])
-        ? search["code"].toUpperCase()
-        : "",
-  }),
+  // Optional, so a plain /connect-agent link carries no empty "?code=".
+  validateSearch: (search: Record<string, unknown>): { code?: string } =>
+    typeof search["code"] === "string" && /^[A-Fa-f0-9]{10}$/.test(search["code"])
+      ? { code: search["code"].toUpperCase() }
+      : {},
   head: () => ({
     meta: [
       { title: "Connect an Agent \u2014 NEXORA" },
@@ -82,8 +82,8 @@ function ScopeSelection({
 
 function ConnectAgent() {
   const search = Route.useSearch();
-  const [code, setCode] = useState(search.code);
-  const [lookup, setLookup] = useState(search.code);
+  const [code, setCode] = useState(search.code ?? "");
+  const [lookup, setLookup] = useState(search.code ?? "");
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<ConnectionScope[]>(DEFAULT_CONNECTION_SCOPES);
   const [remoteScopes, setRemoteScopes] = useState<ConnectionScope[]>([]);
@@ -188,8 +188,9 @@ function ConnectAgent() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Connect an Agent"
-        subtitle="Choose what an agent may access. It can interact immediately after consent, and you can disconnect it at any time."
+        title="Agents"
+        description="Connect an agent and choose what it may access. It can act immediately after consent, and you can disconnect it at any time. Use the key with the Integrations & API endpoints."
+        tabs={AGENT_TABS}
       />
       {error ? (
         <p role="alert" className="text-critical">

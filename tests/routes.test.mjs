@@ -417,3 +417,63 @@ test("api.agent: genuine credential is admitted (harness control for the 403 abo
     assert.equal(fetchCalls.length, 0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Console navigation consistency
+// ---------------------------------------------------------------------------
+
+test("console nav: grouped, admin group flagged, every link and folded route resolves", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const { parseNav } = await import("../scripts/ui-audit.mjs");
+  const { MODULE_REDIRECTS } = await import("../src/components/nexora/sections.ts");
+  const source = readFileSync("src/components/nexora/nav.ts", "utf8");
+  const shell = readFileSync("src/components/nexora/AppShell.tsx", "utf8");
+  const nav = parseNav(source);
+  const groups = [...new Set(nav.map((i) => i.group))];
+  assert.deepEqual(groups, ["Monitor", "Build", "Govern", "Insights", "Admin"]);
+  assert.match(source, /group: "Admin",\s*adminOnly: true,/);
+  assert.doesNotMatch(source + shell, /ADVANCED_NAV|Advanced/);
+  const files = readdirSync("src/routes/_authenticated").filter(
+    (f) => f.endsWith(".tsx") && f !== "route.tsx",
+  );
+  const statics = files
+    .filter((f) => !f.includes("$"))
+    .map(
+      (f) =>
+        `/${f
+          .replace(/\.tsx$/, "")
+          .split(".")
+          .join("/")}`,
+    );
+  const served = (p) => statics.includes(p) || /^\/module\/[a-z0-9-]+$/.test(p);
+  const all = nav.flatMap((i) => [i.to, ...i.also]);
+  for (const p of all) assert.ok(served(p), `${p} has a route`);
+  assert.equal(new Set(nav.map((i) => i.to)).size, nav.length, "no duplicate nav links");
+  // Every redirected legacy module URL is listed as part of a nav section and
+  // points at a route that exists.
+  for (const [slug, target] of Object.entries(MODULE_REDIRECTS)) {
+    assert.ok(all.includes(`/module/${slug}`), `/module/${slug} belongs to a nav section`);
+    assert.ok(served(target.to), `${target.to} exists`);
+    assert.ok(!Object.hasOwn(MODULE_REDIRECTS, target.to.replace("/module/", "")), "no chains");
+  }
+  // Every static console page is either linked or folded into a section.
+  for (const p of statics) assert.ok(all.includes(p), `${p} is reachable from the nav`);
+});
+
+test("console nav: Admin group is shown only to admin roles; section routes keep the item active", async () => {
+  const { visibleNav, isNavItemActive, NAV_GROUPS } =
+    await import("../src/components/nexora/nav.ts");
+  const names = (roles) => visibleNav(roles).map((g) => g.group);
+  for (const roles of [[], undefined, ["viewer"], ["developer", "auditor"], ["security_admin"]]) {
+    assert.ok(!names(roles).includes("Admin"), JSON.stringify(roles));
+  }
+  for (const roles of [["org_admin"], ["platform_admin"], ["viewer", "org_admin"]]) {
+    assert.deepEqual(names(roles), ["Monitor", "Build", "Govern", "Insights", "Admin"]);
+  }
+  const item = (label) => NAV_GROUPS.flatMap((g) => g.items).find((i) => i.label === label);
+  assert.ok(isNavItemActive(item("Agents"), "/connect-agent"));
+  assert.ok(isNavItemActive(item("Agents"), "/module/agent-tools"));
+  assert.ok(isNavItemActive(item("Models & providers"), "/gateway/providers/"));
+  assert.ok(!isNavItemActive(item("Agents"), "/module/agent-toolsx"));
+  assert.ok(!isNavItemActive(item("Overview"), "/"));
+});
