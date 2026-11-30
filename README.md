@@ -181,6 +181,9 @@ end-to-end testing.
   upstream provider may have charged them.
 - Remote MCP endpoints require a deployment allowlist, explicit tool approval
   and per-agent grants.
+- One account per person: a trigger on `auth.users` refuses an email whose
+  normalized form (lowercase, `+tag` removed, Gmail dots and `googlemail.com`
+  folded) already belongs to another account, on every signup path.
 
 See [`docs/gateway-hardening.md`](docs/gateway-hardening.md) for detailed threat
 boundaries and [`docs/billing.md`](docs/billing.md) for subscription controls.

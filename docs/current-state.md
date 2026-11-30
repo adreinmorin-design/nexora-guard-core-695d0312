@@ -302,3 +302,11 @@ schema changes, subscription overrides or backend cutover were performed.
   export. See `docs/audit-export.md`. Unit tests 48/48 and a PGlite test pass. Migration
   `20261129000100_audit_export_capability.sql` is not applied live. **IMPLEMENTED**, not
   deployed; **NOT_VERIFIED**.
+- One account per email (2026-11-30): migration `20261130000100_one_account_per_email.sql` adds a
+  `BEFORE INSERT OR UPDATE OF email` trigger on `auth.users` that refuses an address whose
+  normalized form (lowercase, `+tag` removed, Gmail dots and `googlemail.com` folded) already
+  belongs to another account, for every signup path (UI, Auth API, invites, admin API). Supabase
+  returns this as HTTP 500 "Database error saving new user"; `/auth` shows a non-enumerating
+  message. The Live Tenant Isolation Proof now takes two distinct real mailboxes as required
+  `email_a` / `email_b` inputs, because `+nxproof` aliases are refused. PGlite tests pass; not
+  applied live. **IMPLEMENTED**, **NOT_VERIFIED**.

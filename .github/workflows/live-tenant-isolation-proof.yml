@@ -3,6 +3,14 @@ name: Live Tenant Isolation Proof
 on:
   workflow_dispatch:
     inputs:
+      email_a:
+        description: "Verification user A: a real mailbox you control, with no existing account (aliases of one mailbox are rejected)"
+        required: true
+        type: string
+      email_b:
+        description: "Verification user B: a different real mailbox you control, with no existing account"
+        required: true
+        type: string
       supabase_url:
         description: "Supabase URL (default: repo var SUPABASE_URL, else the legacy Lovable Cloud URL)"
         required: false
@@ -24,13 +32,55 @@ jobs:
       SUPABASE_URL: ${{ inputs.supabase_url || vars.SUPABASE_URL || 'https://c--f46c7dc2-f8c6-4710-96bb-07ffc11e5270-prod.lovable.cloud' }}
       SUPABASE_PUBLISHABLE_KEY: ${{ inputs.supabase_publishable_key || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_eWI2U31KL-zYV8Mn_AzGlw_40-gaGMC' }}
     steps:
-      - name: Create disposable verification users
-        id: users
+      - name: Validate verification mailboxes
         shell: bash
+        env:
+          INPUT_EMAIL_A: ${{ inputs.email_a }}
+          INPUT_EMAIL_B: ${{ inputs.email_b }}
         run: |
           set -euo pipefail
-          EMAIL_A="adreinmorin+nxproof-a-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}@gmail.com"
-          EMAIL_B="adreinmorin+nxproof-b-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}@gmail.com"
+          # Mirrors private.nexora_normalize_email: the database allows one
+          # account per normalized address, so two aliases of one mailbox
+          # (+tags, Gmail dots, googlemail.com) cannot both sign up.
+          normalize() {
+            local v local_part domain
+            v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            local_part="${v%@*}"
+            domain="${v##*@}"
+            if [[ "${local_part%%+*}" != "" ]]; then local_part="${local_part%%+*}"; fi
+            if [[ "$domain" == "gmail.com" || "$domain" == "googlemail.com" ]]; then
+              local_part="${local_part//./}"
+              domain="gmail.com"
+            fi
+            printf '%s@%s' "$local_part" "$domain"
+          }
+          pattern='^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
+          for e in "$INPUT_EMAIL_A" "$INPUT_EMAIL_B"; do
+            if ! [[ "$e" =~ $pattern ]]; then
+              echo "Invalid verification email input." >&2
+              exit 1
+            fi
+          done
+          a_lower="$(printf '%s' "$INPUT_EMAIL_A" | tr '[:upper:]' '[:lower:]')"
+          b_lower="$(printf '%s' "$INPUT_EMAIL_B" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$a_lower" == "$b_lower" ]]; then
+            echo "email_a and email_b must be different addresses." >&2
+            exit 1
+          fi
+          if [[ "$(normalize "$INPUT_EMAIL_A")" == "$(normalize "$INPUT_EMAIL_B")" ]]; then
+            echo "email_a and email_b are aliases of the same mailbox; use two distinct mailboxes." >&2
+            exit 1
+          fi
+          echo "Verification mailboxes are distinct after normalization."
+
+      - name: Create verification users
+        id: users
+        shell: bash
+        env:
+          EMAIL_A: ${{ inputs.email_a }}
+          EMAIL_B: ${{ inputs.email_b }}
+        run: |
+          set -euo pipefail
           PASS_A="$(openssl rand -hex 24)Aa1!"
           PASS_B="$(openssl rand -hex 24)Bb2!"
 
@@ -68,10 +118,11 @@ jobs:
 
       - name: Wait for email confirmations and authenticate
         shell: bash
+        env:
+          EMAIL_A: ${{ steps.users.outputs.email_a }}
+          EMAIL_B: ${{ steps.users.outputs.email_b }}
         run: |
           set -euo pipefail
-          EMAIL_A='${{ steps.users.outputs.email_a }}'
-          EMAIL_B='${{ steps.users.outputs.email_b }}'
           PASS_A="$(cat /tmp/pass-a)"
           PASS_B="$(cat /tmp/pass-b)"
 
