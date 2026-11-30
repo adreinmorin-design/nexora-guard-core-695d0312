@@ -199,6 +199,10 @@ const URL_PATTERN = /\bhttps?:\/\/[^\s)<>\]"']+/gi;
 const HOST_PATTERN =
   /\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|io|dev|app|co|ai|cloud|sh|shop|xyz|site|tech|info|biz|me|us|uk|de|internal|local|lan|corp|test|invalid)\b/gi;
 
+const INTERNAL_SUFFIX_HOST_PATTERN =
+  /\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:staging|stage|stg|prod|production|preprod|qa|uat|sandbox|svc|cluster|intra|intranet|private|home|example|localdomain)\b/gi;
+const MULTI_LABEL_HOST_PATTERN = /\b[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*){2,}\b/gi;
+
 /**
  * Lists everything in `text` that must never appear in a public announcement: secret-looking
  * strings, database/run/commit ids, status codes, in-progress wording, file paths, and any
@@ -223,7 +227,14 @@ export function findInternalLeaks(text, allowedHost) {
     if (!host || host !== allowed) leaks.push(`url ${host ?? url}`);
   }
   const withoutAllowedUrls = text.replace(URL_PATTERN, " ");
-  for (const host of withoutAllowedUrls.match(HOST_PATTERN) ?? []) {
+  const hosts = new Set([
+    ...(withoutAllowedUrls.match(HOST_PATTERN) ?? []),
+    // Suffixes outside the public-TLD list that name internal environments.
+    ...(withoutAllowedUrls.match(INTERNAL_SUFFIX_HOST_PATTERN) ?? []),
+    // Any name with three or more labels (a.b.c) is treated as a hostname.
+    ...(withoutAllowedUrls.match(MULTI_LABEL_HOST_PATTERN) ?? []),
+  ]);
+  for (const host of hosts) {
     if (host.toLowerCase() !== allowed) leaks.push(`hostname ${host}`);
   }
   return leaks;
@@ -271,6 +282,30 @@ export function resolveSiteUrl({ env = {}, readme = "" } = {}) {
 }
 
 const charCount = (text) => [...text].length;
+
+/**
+ * X's weighted length (twitter-text v3): code points in the Latin and general-punctuation
+ * ranges weigh 1, everything else (CJK, emoji, ...) weighs 2, and every URL counts as 23.
+ */
+export function xWeightedLength(text) {
+  let weight = 0;
+  const withoutUrls = text.replace(URL_PATTERN, () => {
+    weight += 23;
+    return "";
+  });
+  for (const ch of withoutUrls) {
+    const cp = ch.codePointAt(0);
+    const light =
+      (cp >= 0 && cp <= 4351) ||
+      (cp >= 8192 && cp <= 8205) ||
+      (cp >= 8208 && cp <= 8223) ||
+      (cp >= 8242 && cp <= 8247);
+    weight += light ? 1 : 2;
+  }
+  return weight;
+}
+
+const draftLength = (name, text) => (name === "x" ? xWeightedLength(text) : charCount(text));
 
 function stripTrailingPeriod(text) {
   return text.replace(/[.\s]+$/, "");
@@ -323,7 +358,7 @@ function buildX({ version, highlights, siteUrl }) {
     if (count) lines.push(...highlights.slice(0, count).map((h) => `• ${h}`), "");
     lines.push(`${siteUrl} ${tags}`);
     const text = lines.join("\n");
-    if (charCount(text) <= LIMITS.x) return text;
+    if (xWeightedLength(text) <= LIMITS.x) return text;
   }
   throw new Error(`X post exceeds ${LIMITS.x} characters`);
 }
@@ -368,7 +403,7 @@ export function buildAnnouncement({ section, siteUrl }) {
     const leaks = findInternalLeaks(text, host);
     if (leaks.length)
       throw new Error(`The ${name} draft contains internal details: ${leaks.join(", ")}`);
-    if (charCount(text) > LIMITS[name])
+    if (draftLength(name, text) > LIMITS[name])
       throw new Error(`The ${name} draft exceeds ${LIMITS[name]}`);
   }
   return { ...drafts, highlights, rejected, siteUrl: site };
@@ -385,7 +420,7 @@ export function renderMarkdown({ version, date, drafts }) {
     "",
     block(drafts.linkedin),
     "",
-    `## X / Twitter (${charCount(drafts.x)}/${LIMITS.x} characters)`,
+    `## X / Twitter (${xWeightedLength(drafts.x)}/${LIMITS.x} weighted characters)`,
     "",
     block(drafts.x),
     "",

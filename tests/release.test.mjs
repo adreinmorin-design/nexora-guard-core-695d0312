@@ -15,6 +15,7 @@ import {
   renderMarkdown,
   resolveSiteUrl,
   selectLatestTag,
+  xWeightedLength,
 } from "../scripts/release-announcement.mjs";
 
 const SITE = "https://nexora-guard.example.com";
@@ -353,4 +354,50 @@ test("the site URL must be a public https origin", () => {
     "https://other.example.com",
   );
   assert.throws(() => resolveSiteUrl({ env: {}, readme: "# Nothing" }), /No public site URL/);
+});
+
+test("bare internal hostnames outside the public-TLD list are detected", () => {
+  for (const text of [
+    "Calls now go through gateway.staging first",
+    "Mirrors api.prod for reads",
+    "Served from edge.eu.mesh",
+  ]) {
+    assert.ok(
+      findInternalLeaks(text, "nexora-guard.example.com").some((l) => l.startsWith("hostname")),
+      text,
+    );
+  }
+  // Ordinary prose and product names are not hostnames.
+  assert.deepEqual(
+    findInternalLeaks("Works with Node.js and Next.js apps", "nexora-guard.example.com"),
+    [],
+  );
+});
+
+test("X drafts are measured with X's weighted length", () => {
+  assert.equal(xWeightedLength("abc"), 3);
+  assert.equal(xWeightedLength("界界"), 4);
+  assert.equal(xWeightedLength("🚀"), 2);
+  assert.equal(
+    xWeightedLength("see https://nexora-guard.example.com/some/long/path now"),
+    4 + 23 + 4,
+  );
+  const cjk = "界".repeat(90);
+  const changelog = `# Changelog
+
+## [9.9.9] - 2026-12-01
+
+Summary line.
+
+### Added
+
+- **${cjk} one.** Body.
+- **${cjk} two.** Body.
+- **${cjk} three.** Body.
+`;
+  const result = buildAnnouncement({
+    section: extractChangelogSection(changelog, "9.9.9"),
+    siteUrl: SITE,
+  });
+  assert.ok(xWeightedLength(result.x) <= LIMITS.x, `weighted ${xWeightedLength(result.x)}`);
 });
