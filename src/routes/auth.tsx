@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { authErrorMessage } from "@/lib/auth-error-message";
 
 export const Route = createFileRoute("/auth")({
   validateSearch: (search: Record<string, unknown>): { next: string; recovery?: boolean } => ({
@@ -32,14 +33,6 @@ export const Route = createFileRoute("/auth")({
   }),
   component: AuthPage,
 });
-
-function authErrorMessage(err: unknown): string {
-  const message = err instanceof Error ? err.message : "Authentication failed.";
-  if (message.includes("Missing Supabase environment variable")) {
-    return "Authentication is temporarily unavailable because this deployment is missing its Supabase public configuration.";
-  }
-  return message;
-}
 
 async function requireVerifiedSession(): Promise<void> {
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();

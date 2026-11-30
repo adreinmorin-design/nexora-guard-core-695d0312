@@ -37,3 +37,23 @@ test("public Supabase config has no hard-coded project fallback", () => {
   assert.equal(config.publishableKey, undefined);
   assert.deepEqual(config.missing, ["SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY"]);
 });
+
+test("auth error mapping hides the signup trigger failure behind a non-enumerating message", async () => {
+  const { authErrorMessage, SIGNUP_REJECTED_MESSAGE } =
+    await import("../src/lib/auth-error-message.ts");
+  // Supabase Auth surfaces the one-account-per-email trigger as this 500.
+  assert.equal(
+    authErrorMessage(new Error("Database error saving new user")),
+    SIGNUP_REJECTED_MESSAGE,
+  );
+  assert.doesNotMatch(SIGNUP_REJECTED_MESSAGE, /already exists|registered|alias/i);
+  assert.match(
+    authErrorMessage(new Error("Missing Supabase environment variable: SUPABASE_URL")),
+    /missing its Supabase public configuration/,
+  );
+  assert.equal(
+    authErrorMessage(new Error("Invalid login credentials")),
+    "Invalid login credentials",
+  );
+  assert.equal(authErrorMessage("not an error"), "Authentication failed.");
+});

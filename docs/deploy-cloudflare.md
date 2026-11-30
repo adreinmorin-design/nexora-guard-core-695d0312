@@ -68,6 +68,13 @@ only by manual dispatch (Actions → workflow → Run workflow); they never run 
 push. Dispatch inputs override the variables. When neither is
 set, the workflows keep using the legacy Lovable Cloud values.
 
+`live-tenant-isolation-proof.yml` also requires two inputs, `email_a` and
+`email_b`: two distinct real mailboxes you control that have no account yet.
+The database allows one account per normalized email, so `+tag` aliases or
+Gmail dot variants of one mailbox are refused; the workflow checks this before
+signing up. Each run creates the two accounts, so a rerun needs fresh mailboxes
+(or the earlier verification users deleted first).
+
 ## Worker secrets (set out of band, never in this repo or workflow)
 
 Run each command interactively and paste the value when prompted:

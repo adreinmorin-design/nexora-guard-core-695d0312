@@ -18,7 +18,7 @@ test("first-member bootstrap with RETURNING succeeds without exposing other tena
   try {
     await db.exec(`
       CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
-      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
       CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
       CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
       ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
@@ -78,7 +78,7 @@ test("migration, atomic admission, tenant separation, grants and single-use appr
   try {
     await db.exec(`
       CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
-      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
       CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
       CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
       ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
@@ -429,7 +429,7 @@ async function migratedDb() {
   const db = new PGlite();
   await db.exec(`
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
-    CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY);
+    CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
     CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
@@ -1207,6 +1207,109 @@ test("audit:export capability: start accepts it, consent requires an export role
         false,
       );
     });
+  } finally {
+    await db.close();
+  }
+});
+
+test("one account per normalized email: normalizer cases", async () => {
+  const db = await migratedDb();
+  try {
+    const cases = [
+      ["a.b+x@gmail.com", "ab@gmail.com"],
+      ["A.B@Gmail.com", "ab@gmail.com"],
+      ["ab+y@googlemail.com", "ab@gmail.com"],
+      ["  AB@GMAIL.COM \n", "ab@gmail.com"],
+      ["a.b@example.com", "a.b@example.com"],
+      ["A.B+news@Example.com", "a.b@example.com"],
+      ["ab@example.com", "ab@example.com"],
+      ["a.b@sub.gmail.com", "a.b@sub.gmail.com"],
+      ["user+one+two@example.org", "user@example.org"],
+      ["+tag@example.org", "+tag@example.org"],
+      ["no-at-sign", "no-at-sign"],
+      ["", ""],
+      [null, null],
+    ];
+    for (const [input, expected] of cases) {
+      const { rows } = await db.query("SELECT private.nexora_normalize_email($1) AS n", [input]);
+      assert.equal(rows[0].n, expected, `normalize(${JSON.stringify(input)})`);
+    }
+    const grants = await db.query(`SELECT
+      has_function_privilege('anon','private.nexora_normalize_email(text)','EXECUTE') AS anon_norm,
+      has_function_privilege('authenticated','private.nexora_normalize_email(text)','EXECUTE') AS auth_norm,
+      has_function_privilege('anon','private.nexora_enforce_one_account_per_email()','EXECUTE') AS anon_trig,
+      has_function_privilege('authenticated','private.nexora_enforce_one_account_per_email()','EXECUTE') AS auth_trig`);
+    assert.deepEqual(grants.rows[0], {
+      anon_norm: false,
+      auth_norm: false,
+      anon_trig: false,
+      auth_trig: false,
+    });
+    const def = (
+      await db.query(
+        "SELECT pg_get_functiondef('private.nexora_enforce_one_account_per_email()'::regprocedure) AS d",
+      )
+    ).rows[0].d;
+    assert.match(def, /pg_advisory_xact_lock\(hashtextextended\(/);
+    assert.match(def, /SECURITY DEFINER/);
+    assert.match(def, /search_path TO ''/);
+  } finally {
+    await db.close();
+  }
+});
+
+test("one account per normalized email: auth.users trigger rejects aliases only", async () => {
+  const db = await migratedDb();
+  const id = (n) => `00000000-0000-4000-8000-0000000009${String(n).padStart(2, "0")}`;
+  const insert = (n, email) =>
+    db.query("INSERT INTO auth.users(id,email) VALUES($1,$2)", [id(n), email]);
+  const duplicate = { code: "23505", message: "An account already exists for this email address" };
+  try {
+    await insert(1, "a.b+x@gmail.com");
+    for (const [n, alias] of [
+      [2, "ab@gmail.com"],
+      [3, "A.B@Gmail.com"],
+      [4, "ab+y@googlemail.com"],
+      [5, "a.b@gmail.com"],
+    ]) {
+      await assert.rejects(insert(n, alias), duplicate, `${alias} is an alias`);
+    }
+    // Dots are only ignored for Gmail: these are two different mailboxes.
+    await insert(10, "a.b@example.com");
+    await insert(11, "ab@example.com");
+    await assert.rejects(insert(12, "A.B+promo@example.com"), duplicate);
+    // Phone-only / anonymous users carry no email and never collide.
+    await insert(20, null);
+    await insert(21, null);
+    // Re-saving the same user (same or aliased address) is not a conflict.
+    await db.query("UPDATE auth.users SET email=email WHERE id=$1", [id(1)]);
+    await db.query("UPDATE auth.users SET email='ab+new@gmail.com' WHERE id=$1", [id(1)]);
+    // Changing another user's email to an alias is rejected; the row is unchanged.
+    await assert.rejects(
+      db.query("UPDATE auth.users SET email='a.b@googlemail.com' WHERE id=$1", [id(11)]),
+      duplicate,
+    );
+    // A rejected alias does not block an unrelated signup afterwards.
+    await assert.rejects(insert(30, "ab+again@gmail.com"), duplicate);
+    await insert(31, "someone.else@gmail.com");
+    const { rows } = await db.query("SELECT id, email FROM auth.users ORDER BY id");
+    assert.deepEqual(rows, [
+      { id: id(1), email: "ab+new@gmail.com" },
+      { id: id(10), email: "a.b@example.com" },
+      { id: id(11), email: "ab@example.com" },
+      { id: id(20), email: null },
+      { id: id(21), email: null },
+      { id: id(31), email: "someone.else@gmail.com" },
+    ]);
+
+    // Pre-existing alias duplicates (created before the migration) stay
+    // usable: re-saving them is allowed, but new aliases are still refused.
+    await db.exec("ALTER TABLE auth.users DISABLE TRIGGER nexora_one_account_per_email");
+    await insert(40, "legacy@example.net");
+    await insert(41, "legacy+old@example.net");
+    await db.exec("ALTER TABLE auth.users ENABLE TRIGGER nexora_one_account_per_email");
+    await db.query("UPDATE auth.users SET email=email WHERE id=$1", [id(41)]);
+    await assert.rejects(insert(42, "Legacy@example.net"), duplicate);
   } finally {
     await db.close();
   }
