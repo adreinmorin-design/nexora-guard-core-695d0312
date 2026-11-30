@@ -37,7 +37,7 @@ function Playground() {
 
   const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => catalogFn({}) });
   const models = ((catalog.data?.models ?? []) as any[]).filter(
-    (model) => model.status === "active" && model.execution_state === "CONFIGURED",
+    (model) => model.executable === true,
   );
   // Default to the lowest-cost ready model (fastest and cheapest for a first try);
   // the list itself stays alphabetical.
