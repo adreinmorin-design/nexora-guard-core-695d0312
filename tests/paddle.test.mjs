@@ -113,3 +113,37 @@ test("webhook identity rejects unsigned or price-mismatched tenant metadata", ()
     null,
   );
 });
+
+test("F6: a signed Team identity with an unknown or mismatched price is rejected", () => {
+  process.env.PADDLE_CHECKOUT_SIGNING_SECRET = "checkout-secret";
+  process.env.PADDLE_PRICE_SOLO_MONTHLY = "pri_solo_monthly";
+  process.env.PADDLE_PRICE_SOLO_ANNUAL = "pri_solo_annual";
+  process.env.PADDLE_PRICE_TEAM_MONTHLY = "pri_team_monthly";
+  process.env.PADDLE_PRICE_TEAM_ANNUAL = "pri_team_annual";
+  const unsigned = {
+    org_id: "00000000-0000-4000-8000-000000000001",
+    plan_key: "team",
+    interval: "monthly",
+    user_id: "00000000-0000-4000-8000-000000000002",
+  };
+  const custom = { ...unsigned, signature: signCheckoutData(unsigned) };
+  // The audit PoC: any other (cheap, legacy, unrelated) price plus signed Team metadata.
+  assert.equal(resolvePaddleWebhookIdentity("pri_some_other_cheap_price", custom), null);
+  assert.equal(resolvePaddleWebhookIdentity(undefined, custom), null);
+  assert.equal(resolvePaddleWebhookIdentity("", custom), null);
+  // The interval comes from the price and must match the signed interval.
+  assert.equal(resolvePaddleWebhookIdentity("pri_team_annual", custom), null);
+  assert.equal(resolvePaddleWebhookIdentity("pri_solo_monthly", custom), null);
+  // Positive: the configured Team monthly price.
+  assert.deepEqual(resolvePaddleWebhookIdentity("pri_team_monthly", custom), {
+    orgId: unsigned.org_id,
+    planKey: "team",
+    signedIdentity: true,
+  });
+  // Renewals without checkout metadata still resolve the plan from the price only.
+  assert.deepEqual(resolvePaddleWebhookIdentity("pri_team_annual", null), {
+    orgId: null,
+    planKey: "team",
+    signedIdentity: false,
+  });
+});

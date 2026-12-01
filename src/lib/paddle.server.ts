@@ -150,14 +150,21 @@ export function createCheckoutConfig(
   };
 }
 
-export function planFromPriceId(priceId: unknown): CheckoutPlan | undefined {
-  if (typeof priceId !== "string") return undefined;
+/** The configured plan and interval a Paddle price id stands for, if any. */
+export function priceSelection(
+  priceId: unknown,
+): { plan: CheckoutPlan; interval: CheckoutInterval } | undefined {
+  if (typeof priceId !== "string" || !priceId) return undefined;
   for (const plan of Object.keys(PRICE_ENV) as CheckoutPlan[]) {
     for (const interval of ["monthly", "annual"] as CheckoutInterval[]) {
-      if (paddlePriceId(plan, interval) === priceId) return plan;
+      if (paddlePriceId(plan, interval) === priceId) return { plan, interval };
     }
   }
   return undefined;
+}
+
+export function planFromPriceId(priceId: unknown): CheckoutPlan | undefined {
+  return priceSelection(priceId)?.plan;
 }
 
 export function resolvePaddleWebhookIdentity(
@@ -169,7 +176,8 @@ export function resolvePaddleWebhookIdentity(
   planKey: CheckoutPlan | undefined;
   signedIdentity: boolean;
 } | null {
-  const pricePlan = planFromPriceId(priceId);
+  const selection = priceSelection(priceId);
+  const pricePlan = selection?.plan;
   const hasAnyIdentity = Boolean(
     custom &&
     (custom.org_id || custom.plan_key || custom.interval || custom.user_id || custom.signature),
@@ -184,10 +192,19 @@ export function resolvePaddleWebhookIdentity(
   if (!complete) return null;
   const identity = custom as PaddleCheckoutData;
   if (!verifyCheckoutData(identity, secret)) return null;
-  if (pricePlan && pricePlan !== identity.plan_key) return null;
+  // A signed identity binds an organization to a plan, but the plan and
+  // interval actually purchased come from the price: it must be one of the
+  // configured plan prices and agree with both signed fields. An unknown
+  // price (another product, a legacy or discounted price) is rejected.
+  if (
+    !selection ||
+    selection.plan !== identity.plan_key ||
+    selection.interval !== identity.interval
+  )
+    return null;
   return {
     orgId: identity.org_id,
-    planKey: pricePlan ?? identity.plan_key,
+    planKey: selection.plan,
     signedIdentity: true,
   };
 }
