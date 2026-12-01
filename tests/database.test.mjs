@@ -572,23 +572,40 @@ test("agent call rate limit admits the 60th call in a minute and rejects the 61s
   }
 });
 
-test("connection-code rate limit admits the 100th start in a minute and rejects the 101st", async () => {
+test("connection-code rate limit: 10 starts per source per minute, 300 globally", async () => {
   const db = await migratedDb();
   try {
-    const start = (i) =>
-      db.query("SELECT nexora_start_connection($1,$2,'Rate test',ARRAY['requests:read']::text[])", [
-        i.toString(16).padStart(64, "0"),
-        i.toString(16).toUpperCase().padStart(10, "0"),
-      ]);
-    for (let i = 1; i <= 99; i++) await start(i);
-    await start(100);
-    const count = await db.query("SELECT count(*)::int AS n FROM agent_connections");
-    assert.equal(count.rows[0].n, 100);
-    await assert.rejects(start(101), /Connection rate limit/);
-    assert.equal(
-      (await db.query("SELECT count(*)::int AS n FROM agent_connections")).rows[0].n,
-      100,
+    const source = (n) => "c" + n.toString(16).padStart(63, "0");
+    const start = (i, src) =>
+      db.query(
+        "SELECT nexora_start_connection($1,$2,'Rate test',ARRAY['requests:read']::text[],$3)",
+        [i.toString(16).padStart(64, "0"), i.toString(16).toUpperCase().padStart(10, "0"), src],
+      );
+    const count = async () =>
+      (await db.query("SELECT count(*)::int AS n FROM agent_connections")).rows[0].n;
+    // F8: one source (the audit PoC flooder) is held to 10 per minute ...
+    for (let i = 1; i <= 10; i++) await start(i, source(1));
+    await assert.rejects(start(11, source(1)), /Connection rate limit/);
+    assert.equal(await count(), 10);
+    // ... and does not block anyone else.
+    await start(12, source(2));
+    // Global ceiling: the 300th start in a minute is admitted, the 301st is not.
+    let i = 100;
+    while ((await count()) < 300) {
+      await start(i, source(i));
+      i++;
+    }
+    await assert.rejects(start(i, source(i)), /Connection rate limit/);
+    assert.equal(await count(), 300);
+    // The window is one minute.
+    await db.query("UPDATE agent_connections SET created_at=now()-interval '61 seconds'");
+    await start(i + 1, source(1));
+    // Only salted hashes are stored; a malformed source is refused.
+    await assert.rejects(start(i + 2, "198.51.100.7"), /Invalid connection/);
+    const stored = await db.query(
+      "SELECT count(*)::int AS n FROM agent_connections WHERE source_hash !~ '^[a-f0-9]{64}$'",
     );
+    assert.equal(stored.rows[0].n, 0);
   } finally {
     await db.close();
   }

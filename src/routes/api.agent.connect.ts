@@ -24,6 +24,8 @@ export const Route = createFileRoute("/api/agent/connect")({
           ).startAgentConnection(
             input.client_name,
             scopes as Array<keyof typeof CONNECTION_SCOPES>,
+            // Set by Cloudflare at the edge; hashed before it reaches the database.
+            request.headers.get("cf-connecting-ip"),
           );
           const verification = new URL("/connect-agent", request.url);
           return reply({

@@ -616,3 +616,44 @@ test("every Requests source option is accepted by the listRequests validator", a
   for (const v of optionValues)
     assert.ok(serverValues.includes(v), `option ${v} accepted by server`);
 });
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F8: /api/agent/connect rate-limit key.
+// ---------------------------------------------------------------------------
+test("F8: /api/agent/connect sends a salted per-source hash, never the raw IP", async () => {
+  const { Route: ConnectRoute } = await import("../src/routes/api.agent.connect.ts");
+  const CONNECT = ConnectRoute.options.server.handlers.POST;
+  const calls = [];
+  globalThis.__nexoraTestSupabaseAdmin = {
+    async rpc(fn, args) {
+      calls.push({ fn, args });
+      return { data: null, error: null };
+    },
+  };
+  const connect = (ip) =>
+    CONNECT({
+      request: new Request("https://app.example/api/agent/connect", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(ip ? { "cf-connecting-ip": ip } : {}) },
+        body: JSON.stringify({ client_name: "cli", scope: "requests:read" }),
+      }),
+    });
+  for (const ip of ["198.51.100.7", "198.51.100.7", "203.0.113.9", null]) {
+    const res = await connect(ip);
+    assert.equal(res.status, 200);
+  }
+  const sources = calls.map((c) => c.args.p_source);
+  assert.ok(calls.every((c) => c.fn === "nexora_start_connection"));
+  assert.ok(sources.every((s) => /^[a-f0-9]{64}$/.test(s)));
+  assert.equal(sources[0], sources[1], "same source, same bucket");
+  assert.notEqual(sources[0], sources[2], "different sources, different buckets");
+  assert.notEqual(sources[3], sources[0], "missing header uses a constant bucket");
+  assert.equal(JSON.stringify(calls).includes("198.51.100.7"), false, "raw IP never sent");
+  const { connectionSourceHash } = await import("../src/lib/nexora/connections.server.ts");
+  assert.equal(await connectionSourceHash(null), sources[3]);
+  // Daily rotation: the same IP maps to a different key on another day.
+  assert.notEqual(
+    await connectionSourceHash("198.51.100.7", new Date("2026-01-01T00:00:00Z")),
+    await connectionSourceHash("198.51.100.7", new Date("2026-01-02T00:00:00Z")),
+  );
+});
