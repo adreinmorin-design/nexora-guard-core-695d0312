@@ -798,12 +798,11 @@ verification_session_2026_11_25:
       - "tests/routes.test.mjs: 15 console paths accepted (including /connect-agent, /connect-agent?code=..., /admin/billing?plan=team, /gateway/requests?actor=agent); 34 rejected values including //host, /\\host, backslashes, tab, newline, leading space, %2F%2F, dot-segment escapes, http:/, javascript:, data:, absolute URLs, /auth, /api/*, /v1/*, /_serverFn, near-miss prefixes and an over-long value; the prefix list equals the authenticated route files."
     blocker: "Not deployed. Live proof: open a deep console link while signed out and land on it after sign-in; an external next stays on /overview."
   repo_cleanup:
-    status: IMPLEMENTED
-    verification_status: NOT_VERIFIED
-    scope: ".github/workflows/repo-cleanup.yml (workflow_dispatch; dry_run default true; keep list; close_issues). Branches merged into main are deleted. Unmerged branches are pushed to refs/archive/<branch>, the archive ref is read back with git ls-remote and must equal the branch SHA before the branch is deleted; open PRs from them are commented and closed. main and the keep list are never touched. Removed the stale top-level .readme (pointed at the retired Lovable host) and roadmap.md (completed checklist); both remain in git history."
-    evidence:
-      - "actionlint clean. Pre-cleanup inventory 2026-12-01: 59 branches (21 merged into main, 37 unmerged, last commits 2026-09-16..2026-10-17), 4 stale open PRs (#19, #20, #47, #48), 1 obsolete open issue (#22)."
-    blocker: "Not run yet. Branch deletion and ref writes are refused through this session's GitHub proxy, so cleanup runs as a workflow with the repository's own token."
+    status: DEPLOYED
+    verification_status: RUNTIME_VERIFIED
+    scope: ".github/workflows/repo-cleanup.yml (workflow_dispatch; dry_run default true; keep list; close_issues). Branches merged into main are deleted; unmerged branches are pushed to refs/archive/<branch> and read back before deletion; every delete uses --force-with-lease against the planned SHA; open PRs from archived branches are commented and closed. Removed the stale top-level .readme and roadmap.md (both remain in git history)."
+    live_runs: "2026-12-01: dry run 46550377949 then applied run 46552724859 (owner-approved). Afterwards the repository has 2 branches (main, claude/jolly-clarke-3fpdpu), 1 open PR (#73), issue #22 closed, and 33 refs/archive/* refs."
+    discrepancy: "37 unmerged branches were planned but only 33 archive refs exist; feat/namecheap-email, fix/auth-runtime-bootstrap, fix/gateway-enforcement and fix/ts-undefined-db were deleted without an archive ref (cause not determined; the run logged no error). No commit was lost: fix/gateway-enforcement, fix/ts-undefined-db and fix/auth-runtime-bootstrap tips are ancestors of archived refs (e.g. refs/archive/feat/live-execution-ai-admin-20260919), and feat/namecheap-email's tip c3090898 is held by refs/pull/17/head (fix/auth-runtime-bootstrap also by refs/pull/5/head). Tip SHAs: namecheap c3090898046a, auth-runtime 65e972fc37b0, gateway-enforcement 70f8da2fff54, ts-undefined-db 9994b1919734."
   release_process:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED
