@@ -23,6 +23,7 @@ function fixture(overrides = {}) {
       provider_credential_state: "CONFIGURED",
       input_cost_per_1k: 0.01,
       output_cost_per_1k: 0.02,
+      platform: { vendor: "openai", input_cost_per_1k: 0.01, output_cost_per_1k: 0.02 },
     }),
     monthlySpend: async () => 0,
     listPolicies: async () => [policy("LOG")],
@@ -742,6 +743,7 @@ for (const [label, model] of [
         provider_credential_state: "CONFIGURED",
         input_cost_per_1k: 0.0003,
         output_cost_per_1k: 0.0025,
+        platform: { vendor: "google", input_cost_per_1k: 0.0003, output_cost_per_1k: 0.0025 },
         ...model,
       }),
     });
@@ -752,3 +754,144 @@ for (const [label, model] of [
     assert.equal(f.settled, 0);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F1: platform-owned model catalogue and prices.
+// ---------------------------------------------------------------------------
+const catalogued = (extra = {}) => ({
+  model_key: "openai/gpt-4.1",
+  display_name: "GPT-4.1",
+  classification: "frontier",
+  status: "active",
+  provider_status: "active",
+  provider_vendor: "openai",
+  provider_credential_state: "CONFIGURED",
+  input_cost_per_1k: 0.002,
+  output_cost_per_1k: 0.008,
+  platform: { vendor: "openai", input_cost_per_1k: 0.002, output_cost_per_1k: 0.008 },
+  ...extra,
+});
+
+for (const [label, row, modelKey, reason] of [
+  [
+    "a model key that is not in the platform catalogue",
+    catalogued({ model_key: "openai/o1-pro", platform: null }),
+    "openai/o1-pro",
+    /not in the platform model catalogue/,
+  ],
+  [
+    "an OpenAI key attached to a Google provider row",
+    catalogued({ provider_vendor: "google" }),
+    "openai/gpt-4.1",
+    /vendor does not match/,
+  ],
+  [
+    "a key whose prefix differs from its catalogue vendor",
+    catalogued({ platform: { vendor: "google", input_cost_per_1k: 1, output_cost_per_1k: 1 } }),
+    "openai/gpt-4.1",
+    /vendor does not match/,
+  ],
+  [
+    "the audit PoC: openai/o1-pro at a near-zero org price under a google row",
+    catalogued({
+      model_key: "openai/o1-pro",
+      provider_vendor: "google",
+      input_cost_per_1k: 0.0000001,
+      output_cost_per_1k: 0.0000001,
+      platform: null,
+    }),
+    "openai/o1-pro",
+    /not in the platform model catalogue/,
+  ],
+]) {
+  test(`F1: ${label} is BLOCKed before reservation with no provider call`, async () => {
+    const f = fixture({ getModel: async () => row });
+    const result = await f.run({ modelKey });
+    assert.equal(result.decision, "BLOCK");
+    assert.match(result.reason, reason);
+    assert.equal(f.calls.length, 0, "provider never invoked");
+    assert.equal(f.reserveCalls.length, 0, "no budget reservation");
+    assert.equal(f.settled, 0);
+  });
+}
+
+test("F1: a cheap org price cannot slip under the per-request ceiling; platform prices apply", async () => {
+  // Org row claims a near-zero price; the platform price makes this request
+  // cost more than the administrator ceiling, so it is refused before reservation.
+  const f = fixture({
+    getModel: async () => catalogued({ input_cost_per_1k: 0.000001, output_cost_per_1k: 0.000001 }),
+  });
+  const result = await f.run({ modelKey: "openai/gpt-4.1", maxRequestCostUsd: 0.001 });
+  assert.equal(result.decision, "BLOCK");
+  assert.equal(result.deniedBy, "budget");
+  assert.equal(f.calls.length, 0, "provider never invoked");
+  assert.equal(f.reserveCalls.length, 0, "no budget reservation");
+});
+
+test("F1: an allowlisted model is reserved and charged at platform prices, not org prices", async () => {
+  const reserved = [];
+  const f = fixture({
+    getModel: async () => catalogued({ input_cost_per_1k: 0.000001, output_cost_per_1k: 0.000001 }),
+    reserve: async (_, key, cost) => {
+      reserved.push({ key, cost });
+      return { admitted: true, reason: "ok" };
+    },
+  });
+  const result = await f.run({ modelKey: "openai/gpt-4.1" });
+  assert.equal(result.status, "completed");
+  assert.equal(f.calls.length, 1);
+  assert.equal(reserved.length, 1);
+  // Reservation: (bytes + overhead) * input + max output * output, platform prices.
+  const estTokens = new TextEncoder().encode("Hello").length + 1024;
+  const expectedReserve = (estTokens * 0.002 + 1024 * 0.008) / 1000;
+  assert.ok(Math.abs(reserved[0].cost - expectedReserve) < 1e-12);
+  // Charge: 10 input + 10 output tokens from the executor, platform prices.
+  const expectedCost = (10 / 1000) * 0.002 + (10 / 1000) * 0.008;
+  assert.ok(Math.abs(result.usage.costUsd - expectedCost) < 1e-12);
+  assert.equal(f.rows.at(-1).cost_usd, Number(expectedCost.toFixed(6)));
+});
+
+test("F1: makeStore resolves platform prices from platform_models and ignores org prices", async () => {
+  const { makeStore } = await gatewayServer();
+  const org = "00000000-0000-4000-8000-00000000f101";
+  const tables = {
+    models: [
+      {
+        org_id: org,
+        model_key: "openai/gpt-4.1",
+        provider_id: "prov",
+        status: "active",
+        input_cost_per_1k: 0.000001,
+        output_cost_per_1k: 0.000001,
+      },
+      { org_id: org, model_key: "openai/o1-pro", provider_id: "prov", status: "active" },
+    ],
+    providers: [{ id: "prov", org_id: org, vendor: "openai", status: "active" }],
+    platform_models: [
+      {
+        model_key: "openai/gpt-4.1",
+        vendor: "openai",
+        input_cost_per_1k: "0.00200000",
+        output_cost_per_1k: "0.00800000",
+        status: "active",
+      },
+      {
+        model_key: "google/gemini-2.5-flash",
+        vendor: "google",
+        input_cost_per_1k: "0.0003",
+        output_cost_per_1k: "0.0025",
+        status: "retired",
+      },
+    ],
+  };
+  const db = fakeDb(tables, {});
+  globalThis.__nexoraTestSupabaseAdmin = db;
+  const store = makeStore({ supabase: db }, org);
+  const listed = await store.getModel(org, "openai/gpt-4.1");
+  assert.deepEqual(listed.platform, {
+    vendor: "openai",
+    input_cost_per_1k: 0.002,
+    output_cost_per_1k: 0.008,
+  });
+  assert.equal((await store.getModel(org, "openai/o1-pro")).platform, null);
+});

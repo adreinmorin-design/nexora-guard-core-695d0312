@@ -9,7 +9,8 @@
 
 import { validateProviderIdentifier } from "./nexora/provider-evidence";
 
-import { MAX_OUTPUT_TOKENS } from "./nexora/limits";
+import { MAX_OUTPUT_TOKENS, MAX_PROMPT_CHARS } from "./nexora/limits";
+import { canonicalVendor, modelKeyVendor } from "./nexora/vendors";
 
 export type ProviderResult = {
   text: string;
@@ -36,7 +37,7 @@ export class ProviderError extends Error {
 export type ReadinessState = "CONFIGURED" | "NOT_CONFIGURED";
 
 const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_INPUT_CHARS = 20_000;
+const MAX_INPUT_CHARS = MAX_PROMPT_CHARS;
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 const GOOGLE_GENERATIVE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -45,13 +46,6 @@ export const SYSTEM_PROMPT =
   "You are NEXORA's governed assistant. The request you receive has already passed a deterministic policy engine and may contain redaction tokens such as [REDACTED:EMAIL]. Never attempt to reconstruct redacted values. Answer concisely and professionally.";
 
 export const SUPPORTED_VENDORS = ["openai", "anthropic", "google", "openai-compatible"] as const;
-
-function canonicalVendor(vendor: string): string {
-  const normalized = vendor.trim().toLowerCase();
-  if (["gemini", "google-ai", "google_gemini", "google-generative-ai"].includes(normalized))
-    return "google";
-  return normalized;
-}
 
 function nonEmpty(name: string): string | undefined {
   const value = process.env[name];
@@ -426,8 +420,7 @@ export async function executeProviderRequest(
   modelKey: string,
   prompt: string,
 ): Promise<ProviderResult> {
-  const slash = modelKey.indexOf("/");
-  const vendor = canonicalVendor(slash < 0 ? "openai" : modelKey.slice(0, slash));
+  const vendor = modelKeyVendor(modelKey);
   if (vendor === "openai") return runOpenAI(modelKey, prompt);
   if (vendor === "anthropic") return runAnthropic(modelKey, prompt);
   if (vendor === "google" || vendor === "gemini") return runGoogle(modelKey, prompt);

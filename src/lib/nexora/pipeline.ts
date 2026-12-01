@@ -16,6 +16,7 @@
  */
 
 import { validateProviderIdentifier } from "./provider-evidence";
+import { canonicalVendor, modelKeyVendor } from "./vendors";
 import { inspect, redact, maskPreview, type Detection } from "./dlp";
 import { evaluate, type Decision, type GovAction, type PolicyRecord } from "./policy-engine";
 import { executeUnderDecision } from "./enforcement";
@@ -37,16 +38,29 @@ export type ProviderResult = {
 
 export type ProviderExecutor = (modelKey: string, prompt: string) => Promise<ProviderResult>;
 
+/**
+ * The platform-owned catalogue entry for a model key (public.platform_models).
+ * Only the platform writes it; it is the allowlist of executable keys and the
+ * source of truth for prices. Null when the key is not an active catalogue entry.
+ */
+export type PlatformModel = {
+  vendor: string;
+  input_cost_per_1k: number;
+  output_cost_per_1k: number;
+};
+
 export type ModelRow = {
   model_key: string;
   display_name: string;
   classification: string;
   status: string;
-  input_cost_per_1k: number;
-  output_cost_per_1k: number;
+  /** Org-row prices are informational only; the gateway charges platform prices. */
+  input_cost_per_1k?: number;
+  output_cost_per_1k?: number;
   provider_vendor: string;
   provider_status: string;
   provider_credential_state: string;
+  platform: PlatformModel | null;
 };
 
 export type BudgetRow = {
@@ -279,6 +293,32 @@ export async function runGovernedRequest(params: {
     });
     return failClosed("Model or provider is not in an active state.");
   }
+  // Platform catalogue: an org row can enable or disable a model, never add
+  // one. The key must be an active platform entry, and the key prefix (which
+  // the adapter routes on), the provider row and the catalogue must agree on
+  // the vendor, so a row cannot borrow another vendor's credential.
+  if (!model.platform) {
+    await trace({
+      stage: "provider_selection",
+      status: "blocked",
+      summary: "Requested model is not in the platform model catalogue.",
+      detail: { modelKey },
+    });
+    return failClosed("Model is not in the platform model catalogue.", "high");
+  }
+  const keyVendor = modelKeyVendor(modelKey);
+  if (
+    keyVendor !== canonicalVendor(model.platform.vendor) ||
+    keyVendor !== canonicalVendor(String(model.provider_vendor ?? ""))
+  ) {
+    await trace({
+      stage: "provider_selection",
+      status: "blocked",
+      summary: "Model vendor does not match its provider.",
+      detail: { modelKey, provider: model.provider_vendor },
+    });
+    return failClosed("Model vendor does not match its provider.", "high");
+  }
   if (model.provider_credential_state !== "CONFIGURED") {
     await trace({
       stage: "provider_selection",
@@ -330,9 +370,10 @@ export async function runGovernedRequest(params: {
   const monthlySpend = await store.monthlySpend(principal.orgId);
   // UTF-8 bytes conservatively bound token count; include instructions/framing.
   const estTokens = new TextEncoder().encode(prompt).length + INPUT_OVERHEAD_TOKENS;
+  // Platform prices only: org-row prices never reach cost or reservation.
   const prices: [number, number] = [
-    Number(model.input_cost_per_1k),
-    Number(model.output_cost_per_1k),
+    Number(model.platform.input_cost_per_1k),
+    Number(model.platform.output_cost_per_1k),
   ];
   if (prices.some((p) => !Number.isFinite(p) || p <= 0)) {
     return failClosed("Model pricing is missing or invalid.");
@@ -546,9 +587,7 @@ export async function runGovernedRequest(params: {
       latency = result.latencyMs;
       providerRequestId = validateProviderIdentifier(result.providerRequestId);
       providerResponseId = validateProviderIdentifier(result.providerResponseId);
-      costUsd =
-        (inputTokens / 1000) * Number(model.input_cost_per_1k ?? 0) +
-        (outputTokens / 1000) * Number(model.output_cost_per_1k ?? 0);
+      costUsd = (inputTokens / 1000) * prices[0] + (outputTokens / 1000) * prices[1];
 
       // 7. Responses are governed too.
       responseDetections = inspect(result.text);

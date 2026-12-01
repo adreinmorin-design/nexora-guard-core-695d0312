@@ -352,12 +352,20 @@ export const listCatalog = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }: { context: any }) => {
     const ws = await resolveWorkspace(context);
-    const [providers, models] = await Promise.all([
+    const [providers, models, platform] = await Promise.all([
       context.supabase.from("providers").select("*").eq("org_id", ws.orgId).order("name"),
       context.supabase.from("models").select("*").eq("org_id", ws.orgId).order("display_name"),
+      context.supabase
+        .from("platform_models")
+        .select("model_key, vendor, input_cost_per_1k, output_cost_per_1k, status"),
     ]);
-    if (providers.error || models.error) throw new Error("Catalog could not be loaded.");
+    if (providers.error || models.error || platform.error)
+      throw new Error("Catalog could not be loaded.");
     const { providerCredentialVariable, providerReadiness } = await import("./ai-gateway.server");
+    const { canonicalVendor, modelKeyVendor } = await import("./nexora/vendors");
+    const platformByKey = new Map<string, any>(
+      ((platform.data ?? []) as any[]).map((p: any) => [p.model_key, p]),
+    );
     const providerRows = (providers.data ?? []) as any[];
     const providerVendorById = new Map(
       providerRows.map((provider: any) => [provider.id, provider.vendor]),
@@ -378,17 +386,29 @@ export const listCatalog = createServerFn({ method: "POST" })
       models: (models.data ?? []).map((model: any) => {
         const vendor = providerVendorById.get(model.provider_id) ?? "unknown";
         const executionState = providerReadiness(vendor);
+        const entry = platformByKey.get(model.model_key);
+        const catalogued =
+          entry?.status === "active" &&
+          modelKeyVendor(String(model.model_key)) === canonicalVendor(String(entry.vendor)) &&
+          canonicalVendor(String(vendor)) === canonicalVendor(String(entry.vendor));
         return {
           ...model,
+          // Prices shown and charged are the platform's; org-row prices are ignored.
+          input_cost_per_1k: entry ? Number(entry.input_cost_per_1k) : null,
+          output_cost_per_1k: entry ? Number(entry.output_cost_per_1k) : null,
+          platform_status: entry ? entry.status : "not_catalogued",
+          platform_catalogued: catalogued,
           provider_vendor: vendor,
           provider_status: providerStatusById.get(model.provider_id) ?? "unknown",
           execution_state: executionState,
-          // Mirrors the gateway's admission check: model active, provider active and a
-          // server credential present. UI defaults and examples use only these models.
+          // Mirrors the gateway's admission check: platform-catalogued key with a
+          // matching vendor, model active, provider active and a server credential
+          // present. UI defaults and examples use only these models.
           executable: isExecutableModel(
             model.status,
             providerStatusById.get(model.provider_id),
             executionState,
+            catalogued,
           ),
         };
       }),
@@ -1577,6 +1597,36 @@ export const updateAdminAiControl = createServerFn({ method: "POST" })
           .single();
         break;
       case "model-status":
+        if (data.status === "active") {
+          // Org models can only enable entries of the platform catalogue whose
+          // vendor matches the model's provider row.
+          const row = await db
+            .from("models")
+            .select("model_key, providers(vendor)")
+            .eq("org_id", ws.orgId)
+            .eq("id", data.id)
+            .maybeSingle();
+          const entry = row.data
+            ? await db
+                .from("platform_models")
+                .select("vendor, status")
+                .eq("model_key", row.data.model_key)
+                .maybeSingle()
+            : null;
+          const { canonicalVendor, modelKeyVendor } = await import("./nexora/vendors");
+          if (
+            row.error ||
+            !row.data ||
+            !entry ||
+            entry.error ||
+            entry.data?.status !== "active" ||
+            modelKeyVendor(String(row.data.model_key)) !==
+              canonicalVendor(String(entry.data.vendor)) ||
+            canonicalVendor(String(row.data.providers?.vendor ?? "")) !==
+              canonicalVendor(String(entry.data.vendor))
+          )
+            throw new Error("Only models in the platform catalogue can be enabled.");
+        }
         result = await db
           .from("models")
           .update({ status: data.status })

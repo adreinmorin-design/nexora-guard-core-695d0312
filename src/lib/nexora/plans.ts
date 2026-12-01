@@ -23,6 +23,12 @@ export type Plan = {
   monthlyRequests: number | null;
   mcpServers: number | null;
   auditRetentionDays: number | null;
+  /**
+   * Platform per-organization monthly USD ceiling while the subscription is
+   * trialing. Enforced atomically in nexora_reserve from
+   * billing_plans.trial_monthly_spend_cap_usd (migration 20261201000100).
+   */
+  trialMonthlySpendCapUsd: number;
   featured?: boolean;
   features: string[];
   guide: {
@@ -44,6 +50,7 @@ export const PLANS: readonly Plan[] = [
     monthlyRequests: 25_000,
     mcpServers: 1,
     auditRetentionDays: 30,
+    trialMonthlySpendCapUsd: 10,
     features: [
       "Deterministic policy enforcement",
       "PII and secret redaction",
@@ -105,6 +112,7 @@ export const PLANS: readonly Plan[] = [
     monthlyRequests: 250_000,
     mcpServers: 10,
     auditRetentionDays: 180,
+    trialMonthlySpendCapUsd: 25,
     featured: true,
     features: [
       "Everything in Solo",
@@ -181,6 +189,7 @@ export const PLANS: readonly Plan[] = [
     monthlyRequests: null,
     mcpServers: null,
     auditRetentionDays: null,
+    trialMonthlySpendCapUsd: 25,
     features: [
       "Everything in Team",
       "Contracted usage and retention",

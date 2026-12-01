@@ -8,9 +8,14 @@ export function isExecutableModel(
   modelStatus: string | null | undefined,
   providerStatus: string | null | undefined,
   credentialState: string | null | undefined,
+  /** Active platform catalogue entry whose vendor matches the provider row. */
+  platformCatalogued = true,
 ): boolean {
   return (
-    modelStatus === "active" && providerStatus === "active" && credentialState === "CONFIGURED"
+    platformCatalogued &&
+    modelStatus === "active" &&
+    providerStatus === "active" &&
+    credentialState === "CONFIGURED"
   );
 }
 

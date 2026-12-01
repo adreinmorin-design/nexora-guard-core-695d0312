@@ -1582,3 +1582,149 @@ test("control-plane select lists resolve against the schema; ambiguous embeds na
     await db.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 (migrations 20261201000100 onward).
+// ---------------------------------------------------------------------------
+test("F1: platform model catalogue is service-role owned; org admins cannot write models", async () => {
+  const db = await migratedDb();
+  try {
+    const admin = "00000000-0000-4000-8000-00000000f1a1";
+    const org = "00000000-0000-4000-8000-00000000f1a2";
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [admin]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'f1','f1',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      admin,
+    ]);
+    const google = (
+      await db.query(
+        "INSERT INTO providers(org_id,name,vendor,status) VALUES($1,'Google','google','active') RETURNING id",
+        [org],
+      )
+    ).rows[0].id;
+
+    const catalogue = await db.query(
+      "SELECT model_key, vendor, input_cost_per_1k::text AS i, output_cost_per_1k::text AS o, status FROM platform_models ORDER BY model_key",
+    );
+    assert.deepEqual(
+      catalogue.rows.map((r) => [r.model_key, r.vendor, Number(r.i), Number(r.o), r.status]),
+      [
+        ["anthropic/claude-haiku-5-5", "anthropic", 0.0001, 0.0005, "active"],
+        ["google/gemini-2.5-flash", "google", 0.0003, 0.0025, "retired"],
+        ["google/gemini-flash-latest", "google", 0.0003, 0.0025, "active"],
+        ["google/gemini-flash-lite-latest", "google", 0.0001, 0.0004, "active"],
+        ["openai/gpt-4.1", "openai", 0.002, 0.008, "active"],
+        ["openai/gpt-4.1-mini", "openai", 0.0004, 0.0016, "active"],
+        ["openai/gpt-4o-mini", "openai", 0.00015, 0.0006, "active"],
+      ],
+    );
+    // The vendor is the key prefix.
+    await assert.rejects(
+      db.query(
+        "INSERT INTO platform_models(model_key,vendor,display_name,input_cost_per_1k,output_cost_per_1k) VALUES('openai/x','google','x',1,1)",
+      ),
+      /platform_models_vendor_prefix/,
+    );
+
+    await asAuthenticated(db, admin, async () => {
+      // Readable for the Models page.
+      const visible = await db.query("SELECT count(*)::int AS n FROM platform_models");
+      assert.equal(visible.rows[0].n, 7);
+      // The audit PoC: an org admin registers an arbitrary upstream model at a near-zero price.
+      await assert.rejects(
+        db.query(
+          `INSERT INTO models(org_id,provider_id,model_key,display_name,input_cost_per_1k,output_cost_per_1k,status)
+           VALUES($1,$2,'openai/o1-pro','cheap',0.000001,0.000001,'active')`,
+          [org, google],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("UPDATE models SET input_cost_per_1k=0.000001 WHERE org_id=$1", [org]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("DELETE FROM models WHERE org_id=$1", [org]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO platform_models(model_key,vendor,display_name,input_cost_per_1k,output_cost_per_1k) VALUES('openai/o1-pro','openai','x',0.000001,0.000001)",
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("UPDATE platform_models SET input_cost_per_1k=0.000001"),
+        /permission denied/,
+      );
+    });
+    // Negative-path evidence: no row was written and catalogue prices are unchanged.
+    const models = await db.query("SELECT model_key FROM models WHERE org_id=$1 ORDER BY 1", [org]);
+    assert.deepEqual(
+      models.rows.map((r) => r.model_key),
+      ["google/gemini-flash-latest", "google/gemini-flash-lite-latest"],
+    );
+    const price = await db.query(
+      "SELECT input_cost_per_1k::text AS i FROM platform_models WHERE model_key='openai/gpt-4.1'",
+    );
+    assert.equal(Number(price.rows[0].i), 0.002);
+  } finally {
+    await db.close();
+  }
+});
+
+test("F1: a trialing org is held to the platform trial spend ceiling at admission", async () => {
+  const db = await migratedDb();
+  try {
+    const owner = "00000000-0000-4000-8000-00000000f1b1";
+    const org = "00000000-0000-4000-8000-00000000f1b2";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'tc','tc',$2)", [
+      org,
+      owner,
+    ]);
+    // A tenant-raised budget does not lift the platform ceiling.
+    await db.query(
+      "INSERT INTO budgets(org_id,name,scope,period,limit_usd,action_on_exceed,status) VALUES($1,'b','organization','monthly',1000000000,'ALLOW','active')",
+      [org],
+    );
+    const caps = await db.query(
+      "SELECT plan_key, trial_monthly_spend_cap_usd::float8 AS cap FROM billing_plans ORDER BY plan_key",
+    );
+    assert.deepEqual(caps.rows, [
+      { plan_key: "enterprise", cap: 25 },
+      { plan_key: "solo", cap: 10 },
+      { plan_key: "team", cap: 25 },
+    ]);
+    assert.equal((await reserveOn(db, org, "trial-1", 20)).admitted, true);
+    // 20 held + 6 > 25: refused, nothing reserved.
+    assert.deepEqual(await reserveOn(db, org, "trial-2", 6), {
+      admitted: false,
+      reason: "Trial spend ceiling reached.",
+    });
+    // Settled spend counts too.
+    await db.query(
+      "INSERT INTO requests(org_id,decision,idempotency_key,cost_usd,status) VALUES($1,'ALLOW','trial-1',20,'completed')",
+      [org],
+    );
+    await db.query("SELECT nexora_settle($1,'trial-1')", [org]);
+    assert.equal((await reserveOn(db, org, "trial-3", 6)).admitted, false);
+    assert.equal((await reserveOn(db, org, "trial-4", 4)).admitted, true);
+    const held = await db.query(
+      "SELECT array_agg(idempotency_key ORDER BY idempotency_key) AS k FROM gateway_reservations WHERE org_id=$1",
+      [org],
+    );
+    assert.deepEqual(held.rows[0].k, ["trial-1", "trial-4"]);
+    // A paid subscription is governed by its own budgets, not the trial ceiling.
+    await db.query(
+      "UPDATE billing_subscriptions SET status='active',trial_ends_at=NULL WHERE org_id=$1",
+      [org],
+    );
+    assert.equal((await reserveOn(db, org, "paid-1", 50)).admitted, true);
+  } finally {
+    await db.close();
+  }
+});
