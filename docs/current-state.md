@@ -414,10 +414,11 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
   Auth API still returns HTTP 500 for that case, visible on the network.
 - F11: device inventory upload requires `inventory:write`; agents that already reported inventory
   were granted it in the migration (audited).
-- F12: provider, failure-summary and remote MCP fetches do not follow redirects (`redirect:
-"manual"`, any 3xx is refused; `"error"` is rejected by Workers). Live Agent Proof run
-  `46595799631` completed a governed agent model request and BLOCKed restricted data with no
-  provider call (RUNTIME_VERIFIED, SQL readback in the ledger `live_agent_path`).
+- F12: provider, failure-summary and remote MCP fetches do not follow redirects
+  (`redirect: "manual"`, any 3xx is refused; `"error"` is rejected by Workers). Live Agent Proof
+  run `46595799631` completed a governed agent model request and BLOCKed restricted data with no
+  provider call (agent path RUNTIME_VERIFIED, SQL readback in the ledger `live_agent_path`). The
+  3xx refusal itself is tested only, not exercised live.
 - F13: database errors returned to clients are fixed messages; logs carry only operation and
   error code.
 - F14: nonce-based CSP (`script-src 'self' 'nonce-…' https://cdn.paddle.com`, `default-src`,
