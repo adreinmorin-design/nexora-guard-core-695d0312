@@ -13,6 +13,19 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Security
 
+- **Much harder to slip sensitive data past inspection.** Card numbers, SSNs, bank details,
+  credentials and keys are now found when spaced, dotted, split across lines or messages, written
+  in full-width or other scripts, hidden with zero-width characters or lookalike letters, or
+  encoded (base64, hex, URL or JSON escapes). Redaction removes the whole value.
+- **Restricted data is blocked unless you allow it.** Cards, SSNs, bank identifiers, secrets and
+  keys are no longer forwarded by the baseline logging policy; a policy that names the data class
+  is needed to allow or redact it.
+- **Register your own sensitive values.** Administrators can register values such as project
+  code names or account numbers; NEXORA stores only a salted fingerprint and blocks prompts and
+  responses that contain them.
+- **Fewer false alarms.** Order numbers, timestamps, part numbers, code that reads passwords from
+  a vault and conversations about jailbreak research no longer trigger blocks or approvals.
+
 - **Models and prices come from the platform catalogue.** Only models in NEXORA's platform
   catalogue can run, always at platform prices and through the matching provider; organizations
   choose which catalogue models are enabled. Trial workspaces have a monthly spend ceiling.

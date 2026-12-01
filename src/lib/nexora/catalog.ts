@@ -144,7 +144,8 @@ export const SEED_POLICIES = [
   },
   {
     name: "Baseline Traffic Logging",
-    description: "Unconditional audit logging for every governed request.",
+    description:
+      "Audit logging for every governed request. It never authorizes restricted data (cards, SSNs, IBANs, secrets, keys, registered values): those need a policy that names the class.",
     priority: 900,
     action: "LOG" as const,
     scope: "organization",

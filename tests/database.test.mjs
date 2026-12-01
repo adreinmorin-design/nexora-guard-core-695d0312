@@ -2297,3 +2297,72 @@ test("2026-12-01 migration verification script passes after 000100..000800 and c
     await db.close();
   }
 });
+
+test("F2: EDM fingerprints are service-role written, salts unreadable, labels tenant-scoped", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f2a1";
+    const other = "00000000-0000-4000-8000-00000000f2a2";
+    const admin = "00000000-0000-4000-8000-00000000f2a3";
+    const stranger = "00000000-0000-4000-8000-00000000f2a4";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2)", [admin, stranger]);
+    await db.query(
+      "INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'e1','e1',$3),($2,'e2','e2',$4)",
+      [org, other, admin, stranger],
+    );
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($3,$4,'org_admin')",
+      [org, admin, other, stranger],
+    );
+    // Service-role path: the salt comes from the database default.
+    await db.query("INSERT INTO org_fingerprint_salts(org_id) VALUES($1),($2)", [org, other]);
+    const salts = (await db.query("SELECT org_id, salt FROM org_fingerprint_salts")).rows;
+    assert.equal(salts.length, 2);
+    assert.ok(salts.every((s) => /^[0-9a-f]{64}$/.test(s.salt)));
+    assert.notEqual(salts[0].salt, salts[1].salt);
+    const fp = "a".repeat(64);
+    await db.query(
+      "INSERT INTO sensitive_value_fingerprints(org_id,fingerprint,label) VALUES($1,$2,'Project codename'),($3,$2,'Other tenant')",
+      [org, fp, other],
+    );
+    await assert.rejects(
+      db.query(
+        "INSERT INTO sensitive_value_fingerprints(org_id,fingerprint,label) VALUES($1,'zz','x')",
+        [org],
+      ),
+      /check constraint/,
+    );
+
+    await asAuthenticated(db, admin, async () => {
+      const labels = await db.query("SELECT id, label FROM sensitive_value_fingerprints");
+      assert.deepEqual(
+        labels.rows.map((r) => r.label),
+        ["Project codename"],
+      );
+      await assert.rejects(
+        db.query("SELECT fingerprint FROM sensitive_value_fingerprints"),
+        /permission denied/,
+      );
+      await assert.rejects(db.query("SELECT salt FROM org_fingerprint_salts"), /permission denied/);
+      await assert.rejects(
+        db.query(
+          "INSERT INTO sensitive_value_fingerprints(org_id,fingerprint,label) VALUES($1,$2,'x')",
+          [org, "b".repeat(64)],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("DELETE FROM sensitive_value_fingerprints WHERE org_id=$1", [org]),
+        /permission denied/,
+      );
+    });
+    await db.exec("SET ROLE anon");
+    await assert.rejects(
+      db.query("SELECT label FROM sensitive_value_fingerprints"),
+      /permission denied/,
+    );
+    await db.exec("RESET ROLE");
+  } finally {
+    await db.close();
+  }
+});
