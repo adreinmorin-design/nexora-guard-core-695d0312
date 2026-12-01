@@ -353,6 +353,21 @@ test("the site URL must be a public https origin", () => {
     resolveSiteUrl({ env: {}, readme: "Live site: <https://other.example.com>" }),
     "https://other.example.com",
   );
+  // The README styles the line in bold.
+  assert.equal(
+    resolveSiteUrl({
+      env: {},
+      readme: "**Live site:** <https://other.example.com> · **Status:** pilot.",
+    }),
+    "https://other.example.com",
+  );
+  assert.equal(
+    resolveSiteUrl({
+      env: {},
+      readme: readFileSync(new URL("../README.md", import.meta.url), "utf8"),
+    }),
+    "https://nexora-guard.adreinmorin.workers.dev",
+  );
   assert.throws(() => resolveSiteUrl({ env: {}, readme: "# Nothing" }), /No public site URL/);
 });
 
