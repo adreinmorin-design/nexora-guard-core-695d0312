@@ -14,8 +14,8 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 ### Changed
 
 - **Tidier repository.** A Repository Cleanup workflow removes merged branches and archives stale
-  ones (restorable at any time); outdated top-level notes were removed and the README now lists
-  every workflow.
+  ones (restorable at any time); outdated top-level notes and the generated test summary were
+  removed and the README now lists every workflow.
 
 ### Fixed
 
