@@ -1,6 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
+import {
+  applyActorFilter,
+  isExecutableModel,
+  type RequestActorFilter,
+} from "./nexora/request-views";
 
 import type { GovAction } from "./nexora/policy-engine";
 import { SEED_MODELS, SEED_POLICIES, SEED_PROVIDERS } from "./nexora/catalog";
@@ -314,19 +319,34 @@ export const getOverview = createServerFn({ method: "POST" })
     };
   });
 
+const requestListInput = z
+  .object({ actor: z.enum(["all", "agent", "user"]).optional() })
+  .strict()
+  .optional();
+
 export const listRequests = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }: { context: any }) => {
-    const ws = await resolveWorkspace(context);
-    const { data, error } = await context.supabase
-      .from("requests")
-      .select("*")
-      .eq("org_id", ws.orgId)
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (error) throw new Error(error.message);
-    return data ?? [];
-  });
+  .validator((input: unknown) => requestListInput.parse(input ?? undefined))
+  .handler(
+    async ({
+      context,
+      data: input,
+    }: {
+      context: any;
+      data: { actor?: string | undefined } | undefined;
+    }) => {
+      const ws = await resolveWorkspace(context);
+      // The source filter runs before the row limit, so older agent requests are not
+      // hidden behind the newest 100 organization-wide rows.
+      const query = applyActorFilter(
+        context.supabase.from("requests").select("*").eq("org_id", ws.orgId),
+        input?.actor as RequestActorFilter | undefined,
+      );
+      const { data, error } = await query.order("created_at", { ascending: false }).limit(100);
+      if (error) throw new Error(error.message);
+      return data ?? [];
+    },
+  );
 
 export const listCatalog = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -342,6 +362,9 @@ export const listCatalog = createServerFn({ method: "POST" })
     const providerVendorById = new Map(
       providerRows.map((provider: any) => [provider.id, provider.vendor]),
     );
+    const providerStatusById = new Map(
+      providerRows.map((provider: any) => [provider.id, provider.status]),
+    );
     return {
       workspace: ws,
       providers: providerRows.map((p: any) => ({
@@ -354,10 +377,19 @@ export const listCatalog = createServerFn({ method: "POST" })
       })),
       models: (models.data ?? []).map((model: any) => {
         const vendor = providerVendorById.get(model.provider_id) ?? "unknown";
+        const executionState = providerReadiness(vendor);
         return {
           ...model,
           provider_vendor: vendor,
-          execution_state: providerReadiness(vendor),
+          provider_status: providerStatusById.get(model.provider_id) ?? "unknown",
+          execution_state: executionState,
+          // Mirrors the gateway's admission check: model active, provider active and a
+          // server credential present. UI defaults and examples use only these models.
+          executable: isExecutableModel(
+            model.status,
+            providerStatusById.get(model.provider_id),
+            executionState,
+          ),
         };
       }),
     };

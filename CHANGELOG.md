@@ -11,6 +11,15 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ## [Unreleased]
 
+### Fixed
+
+- **The agent and console-user views of Requests show older activity.** Filtering requests by source now
+  happens before the newest-100 limit, so agent requests are not hidden behind newer human traffic.
+- **Examples and defaults only use models that can run.** The Integrations & API examples and the
+  Playground default skip models whose provider is suspended.
+- **The Playground default weighs both prices.** It ranks ready models by combined input and
+  output price.
+
 ## [2.1.0] - 2026-11-30
 
 A simpler console and an easier start: clearer navigation, a single page for connecting your apps,

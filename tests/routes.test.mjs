@@ -556,3 +556,63 @@ test("console nav: Admin group is shown only to admin roles; section routes keep
   assert.ok(!isNavItemActive(item("Agents"), "/module/agent-toolsx"));
   assert.ok(!isNavItemActive(item("Overview"), "/"));
 });
+
+test("request source filter is applied server-side before the row limit", async () => {
+  const { applyActorFilter } = await import("../src/lib/nexora/request-views.ts");
+  const fake = () => {
+    const calls = [];
+    const q = {
+      calls,
+      eq: (c, v) => (calls.push(["eq", c, v]), q),
+      neq: (c, v) => (calls.push(["neq", c, v]), q),
+    };
+    return q;
+  };
+  assert.deepEqual(applyActorFilter(fake(), "agent").calls, [["eq", "actor_type", "agent"]]);
+  assert.deepEqual(applyActorFilter(fake(), "user").calls, [["neq", "actor_type", "agent"]]);
+  assert.deepEqual(applyActorFilter(fake(), "all").calls, []);
+  assert.deepEqual(applyActorFilter(fake(), undefined).calls, []);
+  const source = await import("node:fs/promises").then((fs) =>
+    fs.readFile(new URL("../src/lib/nexora.functions.ts", import.meta.url), "utf8"),
+  );
+  const handler = source.slice(source.indexOf("export const listRequests"));
+  assert.ok(
+    handler.indexOf("applyActorFilter(") < handler.indexOf(".limit(100)"),
+    "listRequests filters by source before limiting",
+  );
+});
+
+test("only models the gateway would admit are offered as executable", async () => {
+  const { isExecutableModel } = await import("../src/lib/nexora/request-views.ts");
+  assert.equal(isExecutableModel("active", "active", "CONFIGURED"), true);
+  // Negative paths: suspended provider, missing key, draft or suspended model.
+  assert.equal(isExecutableModel("active", "suspended", "CONFIGURED"), false);
+  assert.equal(isExecutableModel("active", "active", "NOT_CONFIGURED"), false);
+  assert.equal(isExecutableModel("draft", "active", "CONFIGURED"), false);
+  assert.equal(isExecutableModel("suspended", "active", "CONFIGURED"), false);
+  assert.equal(isExecutableModel("active", undefined, "CONFIGURED"), false);
+});
+
+test("every Requests source option is accepted by the listRequests validator", async () => {
+  const fs = await import("node:fs/promises");
+  const route = await fs.readFile(
+    new URL("../src/routes/_authenticated/gateway.requests.tsx", import.meta.url),
+    "utf8",
+  );
+  const server = await fs.readFile(
+    new URL("../src/lib/nexora.functions.ts", import.meta.url),
+    "utf8",
+  );
+  const routeValues = [...route.match(/type Actor = ([^;]+);/)[1].matchAll(/"([^"]+)"/g)].map(
+    (m) => m[1],
+  );
+  const serverValues = [
+    ...server
+      .match(/requestListInput = z\s*\.object\(\{ actor: z\.enum\(\[([^\]]+)\]\)/)[1]
+      .matchAll(/"([^"]+)"/g),
+  ].map((m) => m[1]);
+  assert.deepEqual([...routeValues].sort(), [...serverValues].sort());
+  const optionValues = [...route.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  for (const v of optionValues)
+    assert.ok(serverValues.includes(v), `option ${v} accepted by server`);
+});

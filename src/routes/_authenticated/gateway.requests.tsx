@@ -48,8 +48,8 @@ function Requests() {
   const [filter, setFilter] = useState("ALL");
   const [selected, setSelected] = useState<any>(null);
   const { data, error, isLoading, refetch } = useQuery({
-    queryKey: ["requests"],
-    queryFn: () => fn({}),
+    queryKey: ["requests", actor],
+    queryFn: () => fn({ data: actor === "all" ? {} : { actor } }),
   });
 
   const all = (data ?? []) as any[];

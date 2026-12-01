@@ -155,9 +155,7 @@ function Integrations() {
   const [lang, setLang] = useState<Lang>("curl");
   const origin =
     typeof window === "undefined" ? "https://<your-nexora-host>" : window.location.origin;
-  const executable = ((catalog.data?.models ?? []) as any[]).find(
-    (m) => m.status === "active" && m.execution_state === "CONFIGURED",
-  );
+  const executable = ((catalog.data?.models ?? []) as any[]).find((m) => m.executable === true);
   const model: string = executable?.model_key ?? FALLBACK_MODEL;
   const code = snippets(origin, model);
 

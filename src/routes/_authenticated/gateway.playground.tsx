@@ -37,16 +37,16 @@ function Playground() {
 
   const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => catalogFn({}) });
   const models = ((catalog.data?.models ?? []) as any[]).filter(
-    (model) => model.status === "active" && model.execution_state === "CONFIGURED",
+    (model) => model.executable === true,
   );
-  // Default to the lowest-cost ready model (fastest and cheapest for a first try);
-  // the list itself stays alphabetical.
+  // Default to the lowest-cost ready model (fastest and cheapest for a first try),
+  // ranked by the combined input + output price the gateway bills; the list itself
+  // stays alphabetical.
+  const blendedPrice = (model: any) =>
+    Number(model.input_cost_per_1k ?? Infinity) + Number(model.output_cost_per_1k ?? Infinity);
   const defaultModel = models.reduce<any>(
     (best, model) =>
-      best === undefined ||
-      Number(model.input_cost_per_1k ?? Infinity) < Number(best.input_cost_per_1k ?? Infinity)
-        ? model
-        : best,
+      best === undefined || blendedPrice(model) < blendedPrice(best) ? model : best,
     undefined,
   );
   const selected = modelKey || defaultModel?.model_key || "";
