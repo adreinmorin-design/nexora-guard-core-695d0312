@@ -124,6 +124,7 @@ billing, browser flows) is proven separately by the workflows below and recorded
 | UI Audit                  | Manual                      | Signs in and checks every console page (read-only)          |
 | Production Smoke          | Manual                      | Probes public and protected endpoints on the live site      |
 | Live Tenant Isolation     | Manual                      | Proves one organization cannot read another's data          |
+| Live Agent Proof          | Manual                      | Connects an agent, runs governed and blocked requests live  |
 | Worker Diagnostics        | Manual                      | Lists Worker secret names and captures logs for one request |
 | Configure Main Protection | Manual (admin token)        | Applies the branch-protection rules for `main`              |
 | Repository Cleanup        | Manual (dry run by default) | Deletes merged branches; archives then deletes stale ones   |
