@@ -572,23 +572,40 @@ test("agent call rate limit admits the 60th call in a minute and rejects the 61s
   }
 });
 
-test("connection-code rate limit admits the 100th start in a minute and rejects the 101st", async () => {
+test("connection-code rate limit: 10 starts per source per minute, 300 globally", async () => {
   const db = await migratedDb();
   try {
-    const start = (i) =>
-      db.query("SELECT nexora_start_connection($1,$2,'Rate test',ARRAY['requests:read']::text[])", [
-        i.toString(16).padStart(64, "0"),
-        i.toString(16).toUpperCase().padStart(10, "0"),
-      ]);
-    for (let i = 1; i <= 99; i++) await start(i);
-    await start(100);
-    const count = await db.query("SELECT count(*)::int AS n FROM agent_connections");
-    assert.equal(count.rows[0].n, 100);
-    await assert.rejects(start(101), /Connection rate limit/);
-    assert.equal(
-      (await db.query("SELECT count(*)::int AS n FROM agent_connections")).rows[0].n,
-      100,
+    const source = (n) => "c" + n.toString(16).padStart(63, "0");
+    const start = (i, src) =>
+      db.query(
+        "SELECT nexora_start_connection($1,$2,'Rate test',ARRAY['requests:read']::text[],$3)",
+        [i.toString(16).padStart(64, "0"), i.toString(16).toUpperCase().padStart(10, "0"), src],
+      );
+    const count = async () =>
+      (await db.query("SELECT count(*)::int AS n FROM agent_connections")).rows[0].n;
+    // F8: one source (the audit PoC flooder) is held to 10 per minute ...
+    for (let i = 1; i <= 10; i++) await start(i, source(1));
+    await assert.rejects(start(11, source(1)), /Connection rate limit/);
+    assert.equal(await count(), 10);
+    // ... and does not block anyone else.
+    await start(12, source(2));
+    // Global ceiling: the 300th start in a minute is admitted, the 301st is not.
+    let i = 100;
+    while ((await count()) < 300) {
+      await start(i, source(i));
+      i++;
+    }
+    await assert.rejects(start(i, source(i)), /Connection rate limit/);
+    assert.equal(await count(), 300);
+    // The window is one minute.
+    await db.query("UPDATE agent_connections SET created_at=now()-interval '61 seconds'");
+    await start(i + 1, source(1));
+    // Only salted hashes are stored; a malformed source is refused.
+    await assert.rejects(start(i + 2, "198.51.100.7"), /Invalid connection/);
+    const stored = await db.query(
+      "SELECT count(*)::int AS n FROM agent_connections WHERE source_hash !~ '^[a-f0-9]{64}$'",
     );
+    assert.equal(stored.rows[0].n, 0);
   } finally {
     await db.close();
   }
@@ -863,7 +880,8 @@ test("RLS hardening: invites, stray grants, dead write policies, helper search_p
       member_delete: true,
       org_update: true,
       profile_update: true,
-      version_insert: true,
+      // F5 (20261201000300): policy history is written only by the server path.
+      version_insert: false,
     });
 
     // L4/L5: write policies without a matching grant are dropped.
@@ -1578,6 +1596,588 @@ test("control-plane select lists resolve against the schema; ambiguous embeds na
         for (const c of inner.split(",")) assert.ok(refCols.includes(c), `${ref}.${c} exists`);
       }
     }
+  } finally {
+    await db.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 (migrations 20261201000100 onward).
+// ---------------------------------------------------------------------------
+test("F1: platform model catalogue is service-role owned; org admins cannot write models", async () => {
+  const db = await migratedDb();
+  try {
+    const admin = "00000000-0000-4000-8000-00000000f1a1";
+    const org = "00000000-0000-4000-8000-00000000f1a2";
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [admin]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'f1','f1',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      admin,
+    ]);
+    const google = (
+      await db.query(
+        "INSERT INTO providers(org_id,name,vendor,status) VALUES($1,'Google','google','active') RETURNING id",
+        [org],
+      )
+    ).rows[0].id;
+
+    const catalogue = await db.query(
+      "SELECT model_key, vendor, input_cost_per_1k::text AS i, output_cost_per_1k::text AS o, status FROM platform_models ORDER BY model_key",
+    );
+    assert.deepEqual(
+      catalogue.rows.map((r) => [r.model_key, r.vendor, Number(r.i), Number(r.o), r.status]),
+      [
+        ["anthropic/claude-haiku-5-5", "anthropic", 0.0001, 0.0005, "active"],
+        ["google/gemini-2.5-flash", "google", 0.0003, 0.0025, "retired"],
+        ["google/gemini-flash-latest", "google", 0.0003, 0.0025, "active"],
+        ["google/gemini-flash-lite-latest", "google", 0.0001, 0.0004, "active"],
+        ["openai/gpt-4.1", "openai", 0.002, 0.008, "active"],
+        ["openai/gpt-4.1-mini", "openai", 0.0004, 0.0016, "active"],
+        ["openai/gpt-4o-mini", "openai", 0.00015, 0.0006, "active"],
+      ],
+    );
+    // The vendor is the key prefix.
+    await assert.rejects(
+      db.query(
+        "INSERT INTO platform_models(model_key,vendor,display_name,input_cost_per_1k,output_cost_per_1k) VALUES('openai/x','google','x',1,1)",
+      ),
+      /platform_models_vendor_prefix/,
+    );
+
+    await asAuthenticated(db, admin, async () => {
+      // Readable for the Models page.
+      const visible = await db.query("SELECT count(*)::int AS n FROM platform_models");
+      assert.equal(visible.rows[0].n, 7);
+      // The audit PoC: an org admin registers an arbitrary upstream model at a near-zero price.
+      await assert.rejects(
+        db.query(
+          `INSERT INTO models(org_id,provider_id,model_key,display_name,input_cost_per_1k,output_cost_per_1k,status)
+           VALUES($1,$2,'openai/o1-pro','cheap',0.000001,0.000001,'active')`,
+          [org, google],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("UPDATE models SET input_cost_per_1k=0.000001 WHERE org_id=$1", [org]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("DELETE FROM models WHERE org_id=$1", [org]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO platform_models(model_key,vendor,display_name,input_cost_per_1k,output_cost_per_1k) VALUES('openai/o1-pro','openai','x',0.000001,0.000001)",
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("UPDATE platform_models SET input_cost_per_1k=0.000001"),
+        /permission denied/,
+      );
+    });
+    // Negative-path evidence: no row was written and catalogue prices are unchanged.
+    const models = await db.query("SELECT model_key FROM models WHERE org_id=$1 ORDER BY 1", [org]);
+    assert.deepEqual(
+      models.rows.map((r) => r.model_key),
+      ["google/gemini-flash-latest", "google/gemini-flash-lite-latest"],
+    );
+    const price = await db.query(
+      "SELECT input_cost_per_1k::text AS i FROM platform_models WHERE model_key='openai/gpt-4.1'",
+    );
+    assert.equal(Number(price.rows[0].i), 0.002);
+  } finally {
+    await db.close();
+  }
+});
+
+test("F1: a trialing org is held to the platform trial spend ceiling at admission", async () => {
+  const db = await migratedDb();
+  try {
+    const owner = "00000000-0000-4000-8000-00000000f1b1";
+    const org = "00000000-0000-4000-8000-00000000f1b2";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'tc','tc',$2)", [
+      org,
+      owner,
+    ]);
+    // A tenant-raised budget does not lift the platform ceiling.
+    await db.query(
+      "INSERT INTO budgets(org_id,name,scope,period,limit_usd,action_on_exceed,status) VALUES($1,'b','organization','monthly',1000000000,'ALLOW','active')",
+      [org],
+    );
+    const caps = await db.query(
+      "SELECT plan_key, trial_monthly_spend_cap_usd::float8 AS cap FROM billing_plans ORDER BY plan_key",
+    );
+    assert.deepEqual(caps.rows, [
+      { plan_key: "enterprise", cap: 25 },
+      { plan_key: "solo", cap: 10 },
+      { plan_key: "team", cap: 25 },
+    ]);
+    assert.equal((await reserveOn(db, org, "trial-1", 20)).admitted, true);
+    // 20 held + 6 > 25: refused, nothing reserved.
+    assert.deepEqual(await reserveOn(db, org, "trial-2", 6), {
+      admitted: false,
+      reason: "Trial spend ceiling reached.",
+    });
+    // Settled spend counts too.
+    await db.query(
+      "INSERT INTO requests(org_id,decision,idempotency_key,cost_usd,status) VALUES($1,'ALLOW','trial-1',20,'completed')",
+      [org],
+    );
+    await db.query("SELECT nexora_settle($1,'trial-1')", [org]);
+    assert.equal((await reserveOn(db, org, "trial-3", 6)).admitted, false);
+    assert.equal((await reserveOn(db, org, "trial-4", 4)).admitted, true);
+    const held = await db.query(
+      "SELECT array_agg(idempotency_key ORDER BY idempotency_key) AS k FROM gateway_reservations WHERE org_id=$1",
+      [org],
+    );
+    assert.deepEqual(held.rows[0].k, ["trial-1", "trial-4"]);
+    // A paid subscription is governed by its own budgets, not the trial ceiling.
+    await db.query(
+      "UPDATE billing_subscriptions SET status='active',trial_ends_at=NULL WHERE org_id=$1",
+      [org],
+    );
+    assert.equal((await reserveOn(db, org, "paid-1", 50)).admitted, true);
+  } finally {
+    await db.close();
+  }
+});
+
+test("F4: rotation is limited to the owner or a dominating role and never reactivates", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f4a1";
+    const admin = "00000000-0000-4000-8000-00000000f4a2";
+    const agadm = "00000000-0000-4000-8000-00000000f4a3";
+    const agadm2 = "00000000-0000-4000-8000-00000000f4a4";
+    const adminBot = "00000000-0000-4000-8000-00000000f4a5";
+    const draftBot = "00000000-0000-4000-8000-00000000f4a6";
+    const peerBot = "00000000-0000-4000-8000-00000000f4a7";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3)", [admin, agadm, agadm2]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'r4','r4',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'agent_admin'),($1,$4,'agent_admin')",
+      [org, admin, agadm, agadm2],
+    );
+    await db.query(
+      `INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES
+        ($1,$4,'admin-bot','admin-bot',$5,'suspended'),
+        ($2,$4,'draft-bot','draft-bot',$5,'draft'),
+        ($3,$4,'peer-bot','peer-bot',$6,'active')`,
+      [adminBot, draftBot, peerBot, org, admin, agadm2],
+    );
+    await db.query(
+      "INSERT INTO agent_capabilities(org_id,agent_id,capability,granted_by) VALUES($1,$2,'audit:export',$3),($1,$4,'model:invoke',$5)",
+      [org, adminBot, admin, peerBot, agadm2],
+    );
+    let rotation = 0;
+    const rotate = (agent, actor) =>
+      db.query("SELECT nexora_rotate_agent($1,$2,$3,$4,'nxr_aaaaaaaa')", [
+        org,
+        agent,
+        actor,
+        (++rotation).toString(16).padStart(64, "b"),
+      ]);
+    const state = async (agent) =>
+      (await db.query("SELECT status::text, token_hash FROM agents WHERE id=$1", [agent])).rows[0];
+
+    // The audit PoC: an agent_admin takes over the org_admin's suspended agent.
+    await assert.rejects(rotate(adminBot, agadm), /Forbidden/);
+    assert.deepEqual(await state(adminBot), { status: "suspended", token_hash: null });
+    // Even the owner cannot reactivate a suspended agent by rotating it.
+    await assert.rejects(rotate(adminBot, admin), /Agent unavailable/);
+    assert.deepEqual(await state(adminBot), { status: "suspended", token_hash: null });
+    // A claim against the would-be credential fails: nothing was issued.
+    await assert.rejects(
+      db.query("SELECT nexora_claim_agent($1, gen_random_uuid(), $2)", [adminBot, "b".repeat(64)]),
+      /Agent unavailable/,
+    );
+    // agent_admin cannot rotate a draft agent owned by an org_admin either.
+    await assert.rejects(rotate(draftBot, agadm), /Forbidden/);
+    // Positive: the owner issues the first credential of a draft agent.
+    await rotate(draftBot, admin);
+    assert.equal((await state(draftBot)).status, "active");
+    // Positive: a peer agent_admin holds every role of the owner and can
+    // grant model:invoke, so it may rotate the peer's agent.
+    await rotate(peerBot, agadm);
+    assert.match((await state(peerBot)).token_hash, /^b+[0-9a-f]$/);
+    // ...but not once the agent holds a capability the caller cannot grant.
+    await db.query(
+      "INSERT INTO agent_capabilities(org_id,agent_id,capability,granted_by) VALUES($1,$2,'findings:resolve',$3)",
+      [org, peerBot, admin],
+    );
+    await assert.rejects(rotate(peerBot, agadm), /Forbidden/);
+    // org_admin dominates the agent_admin owner.
+    await rotate(peerBot, admin);
+    const audits = await db.query(
+      "SELECT actor_id, resource_id FROM audit_events WHERE org_id=$1 AND action='agent.credential_rotated' ORDER BY created_at, id",
+      [org],
+    );
+    assert.equal(audits.rows.length, 3);
+    assert.equal(
+      audits.rows.some((r) => r.resource_id === adminBot),
+      false,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test("F4: capability grants cannot exceed the granter's roles", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f4b1";
+    const admin = "00000000-0000-4000-8000-00000000f4b2";
+    const agadm = "00000000-0000-4000-8000-00000000f4b3";
+    const dev = "00000000-0000-4000-8000-00000000f4b4";
+    const bot = "00000000-0000-4000-8000-00000000f4b5";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3)", [admin, agadm, dev]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'g4','g4',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'agent_admin'),($1,$4,'developer')",
+      [org, admin, agadm, dev],
+    );
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES($1,$2,'bot','bot',$3,'active')",
+      [bot, org, admin],
+    );
+    const grant = (actor, capability) =>
+      db.query("SELECT nexora_grant_agent_capability($1,$2,$3,$4) AS id", [
+        org,
+        bot,
+        actor,
+        capability,
+      ]);
+    const caps = async () =>
+      (
+        await db.query(
+          "SELECT capability FROM agent_capabilities WHERE agent_id=$1 ORDER BY capability",
+          [bot],
+        )
+      ).rows.map((r) => r.capability);
+
+    // The audit PoC: agent_admin grants audit:export to an org_admin-owned agent.
+    await assert.rejects(grant(agadm, "audit:export"), /Role cannot grant this capability/);
+    await assert.rejects(grant(agadm, "findings:resolve"), /Role cannot grant this capability/);
+    await assert.rejects(grant(dev, "model:invoke"), /Forbidden/);
+    assert.deepEqual(await caps(), []);
+    // Positive paths, each audited in the same transaction.
+    await grant(agadm, "model:invoke");
+    await grant(admin, "audit:export");
+    assert.deepEqual(await caps(), ["audit:export", "model:invoke"]);
+    const audited = await db.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE org_id=$1 AND action='control.grant-capability'",
+      [org],
+    );
+    assert.equal(audited.rows[0].n, 2);
+    // Cross-tenant: the grant is bound to the agent's organization.
+    const other = "00000000-0000-4000-8000-00000000f4b6";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'o4','o4',$2)", [
+      other,
+      admin,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      other,
+      admin,
+    ]);
+    await assert.rejects(
+      db.query("SELECT nexora_grant_agent_capability($1,$2,$3,'model:invoke')", [
+        other,
+        bot,
+        admin,
+      ]),
+      /Agent unavailable/,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test("F5: a direct PostgREST policy edit is refused; content changes always bump the version", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f5a1";
+    const owner = "00000000-0000-4000-8000-00000000f5a2";
+    const gov = "00000000-0000-4000-8000-00000000f5a3";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2)", [owner, gov]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'p5','p5',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'governance_admin')",
+      [org, owner, gov],
+    );
+    const policy = (
+      await db.query(
+        `INSERT INTO policies(org_id,created_by,name,priority,action,scope,status,conditions)
+         VALUES($1,$2,'Restricted Data Protection',10,'BLOCK','organization','active','[{"field":"detection_category","op":"in","value":["ssn","credit_card"]}]')
+         RETURNING id`,
+        [org, owner],
+      )
+    ).rows[0].id;
+    const counts = async () =>
+      (
+        await db.query(
+          "SELECT (SELECT count(*) FROM audit_events WHERE org_id=$1)::int AS audits, (SELECT count(*) FROM policy_versions WHERE org_id=$1)::int AS versions",
+          [org],
+        )
+      ).rows[0];
+    const before = await counts();
+
+    await asAuthenticated(db, gov, async () => {
+      // The audit PoC: BLOCK -> LOG with no version bump.
+      await assert.rejects(
+        db.query("UPDATE policies SET action='LOG', conditions='[]' WHERE id=$1", [policy]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("DELETE FROM policies WHERE id=$1", [policy]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO policies(org_id,created_by,name,action) VALUES($1,$2,'shadow','ALLOW')",
+          [org, gov],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO policy_versions(org_id,policy_id,version,snapshot,created_by) VALUES($1,$2,9,'{}',$3)",
+          [org, policy, gov],
+        ),
+        /permission denied/,
+      );
+      // Reads still work.
+      const visible = await db.query("SELECT action::text, version FROM policies WHERE id=$1", [
+        policy,
+      ]);
+      assert.deepEqual(visible.rows, [{ action: "BLOCK", version: 1 }]);
+    });
+    assert.deepEqual(await counts(), before);
+
+    // Even the service role cannot change content under an existing version.
+    await assert.rejects(
+      db.query("UPDATE policies SET action='LOG' WHERE id=$1", [policy]),
+      /require a new policy version/,
+    );
+    await assert.rejects(
+      db.query("UPDATE policies SET version=0 WHERE id=$1", [policy]),
+      /cannot decrease/,
+    );
+    // The server path (version bump) is accepted.
+    await db.query("UPDATE policies SET action='LOG', version=version+1 WHERE id=$1", [policy]);
+    const after = await db.query("SELECT action::text, version FROM policies WHERE id=$1", [
+      policy,
+    ]);
+    assert.deepEqual(after.rows, [{ action: "LOG", version: 2 }]);
+  } finally {
+    await db.close();
+  }
+});
+
+test("F7: nexora_release_reservation frees a never-dispatched hold at zero and keeps replay protection", async () => {
+  const db = await migratedDb();
+  try {
+    const owner = "00000000-0000-4000-8000-00000000f7a1";
+    const org = "00000000-0000-4000-8000-00000000f7a2";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'f7','f7',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO budgets(org_id,name,scope,period,limit_usd,action_on_exceed,status) VALUES($1,'b','organization','monthly',1,'BLOCK','active')",
+      [org],
+    );
+    assert.equal((await reserveOn(db, org, "k1", 0.9)).admitted, true);
+    // Held funds block the next call until the hold is resolved.
+    assert.equal((await reserveOn(db, org, "k2", 0.5)).admitted, false);
+    await db.query(
+      "INSERT INTO requests(org_id,decision,idempotency_key,cost_usd,status) VALUES($1,'LOG','k1',0,'provider_error')",
+      [org],
+    );
+    // nexora_settle refuses provider_error by design (ambiguous spend).
+    await assert.rejects(db.query("SELECT nexora_settle($1,'k1')", [org]), /terminal result/);
+    await db.query("SELECT nexora_release_reservation($1,'k1')", [org]);
+    const row = await db.query(
+      "SELECT settled, reserved_usd::float8 AS r FROM gateway_reservations WHERE org_id=$1 AND idempotency_key='k1'",
+      [org],
+    );
+    assert.deepEqual(row.rows, [{ settled: true, r: 0 }]);
+    assert.equal((await reserveOn(db, org, "k2", 0.5)).admitted, true);
+    // The key still cannot be replayed.
+    assert.equal((await reserveOn(db, org, "k1", 0.1)).admitted, false);
+    // A request with recorded cost is never released.
+    await db.query(
+      "INSERT INTO requests(org_id,decision,idempotency_key,cost_usd,status) VALUES($1,'LOG','k2',0.2,'completed')",
+      [org],
+    );
+    await assert.rejects(
+      db.query("SELECT nexora_release_reservation($1,'k2')", [org]),
+      /recorded cost/,
+    );
+    const priv = await db.query(
+      "SELECT has_function_privilege('authenticated','public.nexora_release_reservation(uuid,text)','EXECUTE') AS a, has_function_privilege('anon','public.nexora_release_reservation(uuid,text)','EXECUTE') AS n",
+    );
+    assert.deepEqual(priv.rows[0], { a: false, n: false });
+  } finally {
+    await db.close();
+  }
+});
+
+test("F9: an org admin cannot add another user to the organization through PostgREST", async () => {
+  const db = await migratedDb();
+  try {
+    const admin = "00000000-0000-4000-8000-00000000f9a1";
+    const platform = "00000000-0000-4000-8000-00000000f9a2";
+    const victim = "00000000-0000-4000-8000-00000000f9a3";
+    const founder = "00000000-0000-4000-8000-00000000f9a4";
+    const org = "00000000-0000-4000-8000-00000000f9a5";
+    const fresh = "00000000-0000-4000-8000-00000000f9a6";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3),($4)", [
+      admin,
+      platform,
+      victim,
+      founder,
+    ]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'m9','m9',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'platform_admin')",
+      [org, admin, platform],
+    );
+    for (const actor of [admin, platform]) {
+      await asAuthenticated(db, actor, async () => {
+        for (const role of ["viewer", "org_admin"])
+          await assert.rejects(
+            db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,$3)", [
+              org,
+              victim,
+              role,
+            ]),
+            /row-level security/,
+          );
+      });
+    }
+    const victimRows = await db.query(
+      "SELECT count(*)::int AS n FROM org_members WHERE user_id=$1",
+      [victim],
+    );
+    assert.equal(victimRows.rows[0].n, 0, "the victim was not added");
+    // Bootstrap of one's own new organization still works.
+    await asAuthenticated(db, founder, async () => {
+      await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'f9','f9',$2)", [
+        fresh,
+        founder,
+      ]);
+      const ok = await db.query(
+        "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin') RETURNING role",
+        [fresh, founder],
+      );
+      assert.deepEqual(ok.rows, [{ role: "org_admin" }]);
+      // ...but not a second, self-granted role once the org has a member.
+      await assert.rejects(
+        db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+          fresh,
+          victim,
+        ]),
+      );
+    });
+  } finally {
+    await db.close();
+  }
+});
+
+test("F11: inventory:write is backfilled for agents that already report inventory", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
+      CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+    `);
+    const names = (await readdir("supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
+    const target = "20261201000700_inventory_write_capability.sql";
+    for (const name of names.filter((n) => n < target))
+      await db.exec(await readFile("supabase/migrations/" + name, "utf8"));
+    const owner = "00000000-0000-4000-8000-0000000011a1";
+    const org = "00000000-0000-4000-8000-0000000011a2";
+    const device = "00000000-0000-4000-8000-0000000011a3";
+    const reader = "00000000-0000-4000-8000-0000000011a4";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'i','i',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES($1,$3,'d','d',$4,'active'),($2,$3,'r','r',$4,'active')",
+      [device, reader, org, owner],
+    );
+    await db.query(
+      "INSERT INTO agent_capabilities(org_id,agent_id,capability,granted_by) VALUES($1,$2,'requests:read',$3),($1,$4,'requests:read',$3)",
+      [org, device, owner, reader],
+    );
+    for (const key of ["a".repeat(64), "b".repeat(64)])
+      await db.query(
+        "INSERT INTO device_ai_inventory(org_id,agent_id,device_fingerprint,platform,observation_key,observation_type,app_name) VALUES($1,$2,$3,'linux',$4,'desktop_app','ChatGPT')",
+        [org, device, "c".repeat(64), key],
+      );
+    await db.exec(await readFile("supabase/migrations/" + target, "utf8"));
+    // Idempotent replay.
+    await db.exec(await readFile("supabase/migrations/" + target, "utf8"));
+    const caps = await db.query(
+      "SELECT agent_id, capability, granted_by FROM agent_capabilities WHERE capability='inventory:write'",
+    );
+    assert.deepEqual(caps.rows, [
+      { agent_id: device, capability: "inventory:write", granted_by: owner },
+    ]);
+    const audited = await db.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE action='agent.capability_backfilled'",
+    );
+    assert.equal(audited.rows[0].n, 1);
+
+    // Connect flow: the scope can be requested; only agent administration roles grant it.
+    const dev = "00000000-0000-4000-8000-0000000011a5";
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'developer')", [
+      org,
+      dev,
+    ]);
+    await db.query(
+      "SELECT nexora_start_connection($1,'ABCDEF0011','Collector',ARRAY['inventory:write']::text[],$2)",
+      ["d".repeat(64), "e".repeat(64)],
+    );
+    await assert.rejects(
+      db.query(
+        "SELECT nexora_consent_connection('ABCDEF0011',$1,$2,true,ARRAY['inventory:write']::text[])",
+        [org, dev],
+      ),
+      /Role cannot grant inventory uploads/,
+    );
+    const aid = (
+      await db.query(
+        "SELECT nexora_consent_connection('ABCDEF0011',$1,$2,true,ARRAY['inventory:write']::text[]) AS id",
+        [org, owner],
+      )
+    ).rows[0].id;
+    assert.ok(aid);
   } finally {
     await db.close();
   }

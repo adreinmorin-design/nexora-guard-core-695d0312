@@ -73,17 +73,18 @@ bun run dev
 Copy [`.env.example`](.env.example) into your deployment's secret manager. Never commit `.env`,
 and never put a server secret in a `VITE_` variable.
 
-| Variable                                              | Purpose                                                    |
-| ----------------------------------------------------- | ---------------------------------------------------------- |
-| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`            | Supabase project (public)                                  |
-| `SUPABASE_SERVICE_ROLE_KEY`                           | Server-side database access (secret)                       |
-| `GOOGLE_AI_API_KEY` or `GEMINI_API_KEY`               | Google Gemini models and advisory failure summaries        |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`                 | Anthropic and OpenAI models                                |
-| `NEXORA_<VENDOR>_API_KEY`, `NEXORA_<VENDOR>_BASE_URL` | Any OpenAI-compatible vendor                               |
-| `PROVIDER_ALLOWED_ORIGINS`                            | HTTPS allowlist for non-default provider endpoints         |
-| `MCP_ALLOWED_ORIGINS`, `MCP_TOKEN_<SERVER_UUID>`      | Remote MCP allowlist and per-server bearer tokens          |
-| `SLACK_WEBHOOK_URL`, `NEXORA_ENVIRONMENT`             | Optional operational alerts (metadata only, never prompts) |
-| Paddle variables                                      | Paid checkout; see [`docs/billing.md`](docs/billing.md)    |
+| Variable                                              | Purpose                                                     |
+| ----------------------------------------------------- | ----------------------------------------------------------- |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`            | Supabase project (public)                                   |
+| `SUPABASE_SERVICE_ROLE_KEY`                           | Server-side database access (secret)                        |
+| `GOOGLE_AI_API_KEY` or `GEMINI_API_KEY`               | Google Gemini models and advisory failure summaries         |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`                 | Anthropic and OpenAI models                                 |
+| `NEXORA_<VENDOR>_API_KEY`, `NEXORA_<VENDOR>_BASE_URL` | An OpenAI-compatible vendor in the platform model catalogue |
+| `NEXORA_RATE_LIMIT_SALT`                              | Optional secret key for hashed agent-connect rate limits    |
+| `PROVIDER_ALLOWED_ORIGINS`                            | HTTPS allowlist for non-default provider endpoints          |
+| `MCP_ALLOWED_ORIGINS`, `MCP_TOKEN_<SERVER_UUID>`      | Remote MCP allowlist and per-server bearer tokens           |
+| `SLACK_WEBHOOK_URL`, `NEXORA_ENVIRONMENT`             | Optional operational alerts (metadata only, never prompts)  |
+| Paddle variables                                      | Paid checkout; see [`docs/billing.md`](docs/billing.md)     |
 
 Endpoints that are not HTTPS or not allowlisted fail closed. Remote MCP origins with redirects,
 IP literals, local hostnames or embedded credentials are rejected.
@@ -168,6 +169,8 @@ Contributors (human or AI) follow [`AGENTS.md`](AGENTS.md).
 - Timed-out provider calls keep their budget reservation until reconciled, because the provider
   may still have charged them.
 - Remote MCP calls need a deployment allowlist, an approved tool definition and a per-agent grant.
+- Executable models and their prices come from the platform model catalogue
+  (`public.platform_models`); organizations can only enable or disable catalogue models.
 
 ## License
 

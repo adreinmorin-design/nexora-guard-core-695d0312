@@ -4,7 +4,44 @@ import { checked } from "./gateway.server";
 import type { ConnectionScope } from "./connection-scopes";
 const db: any = supabaseAdmin;
 
-export async function startAgentConnection(name: string, scopes: ConnectionScope[]) {
+const UNATTRIBUTED_SOURCE = "unattributed";
+
+/**
+ * Rate-limit key for an anonymous connection start. The raw IP never leaves
+ * the Worker: it is HMAC-SHA256'd with a server secret together with the UTC
+ * date, so the stored value cannot be reversed or linked across days. A
+ * request without CF-Connecting-IP shares one constant bucket.
+ */
+export async function connectionSourceHash(
+  clientIp: string | null | undefined,
+  now = new Date(),
+): Promise<string> {
+  const ip = clientIp?.trim() || UNATTRIBUTED_SOURCE;
+  const salt =
+    process.env["NEXORA_RATE_LIMIT_SALT"]?.trim() ||
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
+    "nexora-connection-rate-limit";
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(salt),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const day = now.toISOString().slice(0, 10);
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`agent-connect:${day}:${ip.toLowerCase()}`),
+  );
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function startAgentConnection(
+  name: string,
+  scopes: ConnectionScope[],
+  clientIp: string | null = null,
+) {
   const deviceCode = (await newAgentCredential()).token;
   const code = Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) =>
     b.toString(16).padStart(2, "0"),
@@ -17,6 +54,7 @@ export async function startAgentConnection(name: string, scopes: ConnectionScope
       p_code: code,
       p_name: name,
       p_scopes: scopes,
+      p_source: await connectionSourceHash(clientIp),
     }),
   );
   return { device_code: deviceCode, user_code: code, expires_in: 600, interval: 5 };

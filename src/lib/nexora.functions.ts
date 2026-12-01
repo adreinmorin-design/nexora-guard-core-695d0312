@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   applyActorFilter,
   isExecutableModel,
+  pickWorkspaceOrg,
   type RequestActorFilter,
 } from "./nexora/request-views";
 
@@ -11,6 +12,8 @@ import type { GovAction } from "./nexora/policy-engine";
 import { SEED_MODELS, SEED_POLICIES, SEED_PROVIDERS } from "./nexora/catalog";
 import { checkOrgEntitlement, requireOrgEntitlement } from "./nexora/entitlements.server";
 import { CONTROL_PLANE_SELECT, type ControlPlaneModule } from "./nexora/control-plane-columns";
+import { AGENT_ADMIN_ROLES, canGrantCapability } from "./nexora/capability-grants";
+import { dbFailure } from "./nexora/db-errors";
 
 const GOV_ROLES = ["platform_admin", "org_admin", "governance_admin", "security_admin"];
 
@@ -27,13 +30,14 @@ type Workspace = {
 async function resolveWorkspace(context: any): Promise<Workspace> {
   const { data, error } = await context.supabase
     .from("org_members")
-    .select("org_id, role, organizations(name)")
+    .select("org_id, role, created_at, organizations(name)")
     .eq("user_id", context.userId);
 
-  if (error) throw new Error(error.message);
+  if (error) throw new Error("Workspace could not be loaded.");
   if (!data || data.length === 0) throw new Error("NO_WORKSPACE");
 
-  const orgId = data[0].org_id as string;
+  // Deterministic across requests: the organization joined first.
+  const orgId = pickWorkspaceOrg(data as any[]) as string;
   const scoped = data.filter((row: any) => row.org_id === orgId);
   return {
     orgId,
@@ -81,14 +85,20 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
     const profile = await context.supabase
       .from("profiles")
       .upsert({ id: context.userId, email }, { onConflict: "id" });
-    if (profile.error) throw new Error(profile.error.message);
+    if (profile.error)
+      throw dbFailure(
+        "Your profile could not be saved. Please retry.",
+        profile.error,
+        "profile.upsert",
+      );
 
     const existing = await context.supabase
       .from("org_members")
       .select("org_id")
       .eq("user_id", context.userId)
       .limit(1);
-    if (existing.error) throw new Error(existing.error.message);
+    if (existing.error)
+      throw dbFailure("Workspace could not be loaded.", existing.error, "membership.read");
 
     if (existing.data && existing.data.length > 0) {
       const ws = await resolveWorkspace(context);
@@ -113,7 +123,7 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
       .single();
 
     if (org.error || !org.data) {
-      throw new Error(org.error?.message ?? "Organization could not be created.");
+      throw dbFailure("Organization could not be created.", org.error, "organization.insert");
     }
     const orgId = org.data.id as string;
 
@@ -125,13 +135,23 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
           role,
         })),
       );
-      if (membership.error) throw new Error(membership.error.message);
+      if (membership.error)
+        throw dbFailure(
+          "Workspace setup failed. Please retry.",
+          membership.error,
+          "bootstrap.members",
+        );
 
       const providers = await db
         .from("providers")
         .insert(SEED_PROVIDERS.map((p) => ({ ...p, org_id: orgId })))
         .select("id, vendor");
-      if (providers.error) throw new Error(providers.error.message);
+      if (providers.error)
+        throw dbFailure(
+          "Workspace setup failed. Please retry.",
+          providers.error,
+          "bootstrap.providers",
+        );
 
       const byVendor = new Map<string, string>(
         (providers.data as Array<{ id: string; vendor: string }>).map((p) => [p.vendor, p.id]),
@@ -150,7 +170,8 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
           status: m.status,
         })),
       );
-      if (models.error) throw new Error(models.error.message);
+      if (models.error)
+        throw dbFailure("Workspace setup failed. Please retry.", models.error, "bootstrap.models");
 
       const policies = await db
         .from("policies")
@@ -167,7 +188,12 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
           })),
         )
         .select("id, name, action, priority, conditions, version");
-      if (policies.error) throw new Error(policies.error.message);
+      if (policies.error)
+        throw dbFailure(
+          "Workspace setup failed. Please retry.",
+          policies.error,
+          "bootstrap.policies",
+        );
 
       if (policies.data?.length) {
         const policyVersions = await db.from("policy_versions").insert(
@@ -180,7 +206,12 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
             created_by: context.userId,
           })),
         );
-        if (policyVersions.error) throw new Error(policyVersions.error.message);
+        if (policyVersions.error)
+          throw dbFailure(
+            "Workspace setup failed. Please retry.",
+            policyVersions.error,
+            "bootstrap.policy_versions",
+          );
       }
 
       const budget = await db.from("budgets").insert({
@@ -191,7 +222,8 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
         limit_usd: 250,
         action_on_exceed: "REQUIRE_APPROVAL",
       });
-      if (budget.error) throw new Error(budget.error.message);
+      if (budget.error)
+        throw dbFailure("Workspace setup failed. Please retry.", budget.error, "bootstrap.budget");
 
       await writeAudit(context, orgId, {
         action: "organization.provisioned",
@@ -216,7 +248,9 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
         .eq("id", orgId)
         .eq("created_by", context.userId);
       if (cleanup.error) {
-        console.error("[NEXORA] Failed to clean up incomplete workspace", cleanup.error);
+        console.error("[NEXORA] Failed to clean up incomplete workspace", {
+          code: typeof cleanup.error.code === "string" ? cleanup.error.code : null,
+        });
       }
       throw error;
     }
@@ -343,7 +377,7 @@ export const listRequests = createServerFn({ method: "POST" })
         input?.actor as RequestActorFilter | undefined,
       );
       const { data, error } = await query.order("created_at", { ascending: false }).limit(100);
-      if (error) throw new Error(error.message);
+      if (error) throw dbFailure("Requests could not be loaded.", error, "requests.list");
       return data ?? [];
     },
   );
@@ -352,12 +386,20 @@ export const listCatalog = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }: { context: any }) => {
     const ws = await resolveWorkspace(context);
-    const [providers, models] = await Promise.all([
+    const [providers, models, platform] = await Promise.all([
       context.supabase.from("providers").select("*").eq("org_id", ws.orgId).order("name"),
       context.supabase.from("models").select("*").eq("org_id", ws.orgId).order("display_name"),
+      context.supabase
+        .from("platform_models")
+        .select("model_key, vendor, input_cost_per_1k, output_cost_per_1k, status"),
     ]);
-    if (providers.error || models.error) throw new Error("Catalog could not be loaded.");
+    if (providers.error || models.error || platform.error)
+      throw new Error("Catalog could not be loaded.");
     const { providerCredentialVariable, providerReadiness } = await import("./ai-gateway.server");
+    const { canonicalVendor, modelKeyVendor } = await import("./nexora/vendors");
+    const platformByKey = new Map<string, any>(
+      ((platform.data ?? []) as any[]).map((p: any) => [p.model_key, p]),
+    );
     const providerRows = (providers.data ?? []) as any[];
     const providerVendorById = new Map(
       providerRows.map((provider: any) => [provider.id, provider.vendor]),
@@ -378,17 +420,29 @@ export const listCatalog = createServerFn({ method: "POST" })
       models: (models.data ?? []).map((model: any) => {
         const vendor = providerVendorById.get(model.provider_id) ?? "unknown";
         const executionState = providerReadiness(vendor);
+        const entry = platformByKey.get(model.model_key);
+        const catalogued =
+          entry?.status === "active" &&
+          modelKeyVendor(String(model.model_key)) === canonicalVendor(String(entry.vendor)) &&
+          canonicalVendor(String(vendor)) === canonicalVendor(String(entry.vendor));
         return {
           ...model,
+          // Prices shown and charged are the platform's; org-row prices are ignored.
+          input_cost_per_1k: entry ? Number(entry.input_cost_per_1k) : null,
+          output_cost_per_1k: entry ? Number(entry.output_cost_per_1k) : null,
+          platform_status: entry ? entry.status : "not_catalogued",
+          platform_catalogued: catalogued,
           provider_vendor: vendor,
           provider_status: providerStatusById.get(model.provider_id) ?? "unknown",
           execution_state: executionState,
-          // Mirrors the gateway's admission check: model active, provider active and a
-          // server credential present. UI defaults and examples use only these models.
+          // Mirrors the gateway's admission check: platform-catalogued key with a
+          // matching vendor, model active, provider active and a server credential
+          // present. UI defaults and examples use only these models.
           executable: isExecutableModel(
             model.status,
             providerStatusById.get(model.provider_id),
             executionState,
+            catalogued,
           ),
         };
       }),
@@ -560,20 +614,28 @@ export const savePolicy = createServerFn({ method: "POST" })
       await requireOrgEntitlement(ws.orgId, "human_approvals");
     }
 
+    // Policies are written only here, with the service role, after the role
+    // check above: direct PostgREST writes are revoked (migration
+    // 20261201000300) so every change bumps the version and leaves a
+    // policy_versions snapshot and an audit event.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const db = supabaseAdmin as any;
     let policyId = data.id ?? null;
     let version = 1;
 
     if (policyId) {
-      const current = await context.supabase
+      const current = await db
         .from("policies")
         .select("version")
         .eq("id", policyId)
         .eq("org_id", ws.orgId)
         .single();
-      if (current.error) throw new Error("Policy not found in this organization.");
-      version = Number(current.data.version) + 1;
+      if (current.error || !current.data) throw new Error("Policy not found in this organization.");
+      const previous = Number(current.data.version);
+      version = previous + 1;
 
-      const updated = await context.supabase
+      // Optimistic concurrency: a concurrent edit must not reuse a version.
+      const updated = await db
         .from("policies")
         .update({
           name: data.name,
@@ -587,10 +649,13 @@ export const savePolicy = createServerFn({ method: "POST" })
           updated_at: new Date().toISOString(),
         })
         .eq("id", policyId)
-        .eq("org_id", ws.orgId);
-      if (updated.error) throw new Error(updated.error.message);
+        .eq("org_id", ws.orgId)
+        .eq("version", previous)
+        .select("id");
+      if (updated.error || !updated.data?.length)
+        throw new Error("Policy could not be saved. Reload and try again.");
     } else {
-      const created = await context.supabase
+      const created = await db
         .from("policies")
         .insert({
           org_id: ws.orgId,
@@ -605,12 +670,12 @@ export const savePolicy = createServerFn({ method: "POST" })
         })
         .select("id, version")
         .single();
-      if (created.error) throw new Error(created.error.message);
+      if (created.error || !created.data) throw new Error("Policy could not be saved.");
       policyId = created.data.id as string;
       version = Number(created.data.version);
     }
 
-    await context.supabase.from("policy_versions").insert({
+    const snapshot = await db.from("policy_versions").insert({
       org_id: ws.orgId,
       policy_id: policyId,
       version,
@@ -618,6 +683,7 @@ export const savePolicy = createServerFn({ method: "POST" })
       change_note: data.changeNote ?? (data.id ? "Policy updated" : "Policy created"),
       created_by: context.userId,
     });
+    if (snapshot.error) throw new Error("Policy version history could not be recorded.");
 
     await writeAudit(context, ws.orgId, {
       action: data.id ? "policy.updated" : "policy.created",
@@ -884,9 +950,25 @@ export const manageControlPlane = createServerFn({ method: "POST" })
         ? ["platform_admin", "org_admin"]
         : data.action === "finding-status"
           ? ["platform_admin", "org_admin", "security_admin"]
-          : ["platform_admin", "org_admin", "security_admin", "agent_admin"];
+          : AGENT_ADMIN_ROLES;
     if (!ws.roles.some((r) => allowed.includes(r)))
       throw new Error("Administration role required.");
+    if (data.action === "grant-capability") {
+      // A caller can grant only what their own roles could grant; the RPC
+      // re-checks this, the agent's organization and status, and audits it.
+      if (!canGrantCapability(ws.roles, data.capability))
+        throw new Error("Your role cannot grant this capability.");
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const granted = await (supabaseAdmin as any).rpc("nexora_grant_agent_capability", {
+        p_org: ws.orgId,
+        p_agent: data.id,
+        p_actor: context.userId,
+        p_capability: data.capability,
+      });
+      if (granted.error || !granted.data)
+        throw new Error("Capability could not be granted. Check the agent and your role.");
+      return { saved: true };
+    }
     if (data.action === "register-mcp") {
       await requireOrgEntitlement(ws.orgId, "mcp_controls");
     }
@@ -901,25 +983,6 @@ export const manageControlPlane = createServerFn({ method: "POST" })
           .eq("org_id", ws.orgId)
           .eq("id", data.id);
         break;
-      case "grant-capability": {
-        const agent = await db
-          .from("agents")
-          .select("id")
-          .eq("org_id", ws.orgId)
-          .eq("id", data.id)
-          .single();
-        if (agent.error || !agent.data) throw new Error("Agent not found in this organization.");
-        query = db.from("agent_capabilities").upsert(
-          {
-            org_id: ws.orgId,
-            agent_id: data.id,
-            capability: data.capability,
-            granted_by: context.userId,
-          },
-          { onConflict: "agent_id,capability" },
-        );
-        break;
-      }
       case "revoke-capability":
         query = db.from("agent_capabilities").delete().eq("org_id", ws.orgId).eq("id", data.id);
         break;
@@ -972,9 +1035,12 @@ export const rotateAgentCredential = createServerFn({ method: "POST" })
       p_hash: credential.hash,
       p_prefix: credential.prefix,
     });
+    // nexora_rotate_agent allows only the owner, or a caller whose roles
+    // dominate the owner's and cover every capability the agent holds, and
+    // never reactivates a suspended or archived agent.
     if (error)
       throw new Error(
-        "Credential rotation requires an available agent and an administration role.",
+        "Credential rotation requires an available agent that you own or whose owner's roles you hold.",
       );
     return { token: credential.token };
   });
@@ -1577,6 +1643,36 @@ export const updateAdminAiControl = createServerFn({ method: "POST" })
           .single();
         break;
       case "model-status":
+        if (data.status === "active") {
+          // Org models can only enable entries of the platform catalogue whose
+          // vendor matches the model's provider row.
+          const row = await db
+            .from("models")
+            .select("model_key, providers(vendor)")
+            .eq("org_id", ws.orgId)
+            .eq("id", data.id)
+            .maybeSingle();
+          const entry = row.data
+            ? await db
+                .from("platform_models")
+                .select("vendor, status")
+                .eq("model_key", row.data.model_key)
+                .maybeSingle()
+            : null;
+          const { canonicalVendor, modelKeyVendor } = await import("./nexora/vendors");
+          if (
+            row.error ||
+            !row.data ||
+            !entry ||
+            entry.error ||
+            entry.data?.status !== "active" ||
+            modelKeyVendor(String(row.data.model_key)) !==
+              canonicalVendor(String(entry.data.vendor)) ||
+            canonicalVendor(String(row.data.providers?.vendor ?? "")) !==
+              canonicalVendor(String(entry.data.vendor))
+          )
+            throw new Error("Only models in the platform catalogue can be enabled.");
+        }
         result = await db
           .from("models")
           .update({ status: data.status })

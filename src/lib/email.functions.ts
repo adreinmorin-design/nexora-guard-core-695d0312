@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { mailboxInput, messageInput, uidInput, requireEmailAdmin } from "./nexora/email-input";
+import { pickWorkspaceOrg } from "./nexora/request-views";
 
 async function identity(context: any) {
   // Revalidate against Auth for sensitive mailbox access, including revoked/deleted users.
@@ -9,10 +10,11 @@ async function identity(context: any) {
     throw new Error("Sign in again to access email.");
   const { data, error } = await context.supabase
     .from("org_members")
-    .select("org_id,role")
+    .select("org_id,role,created_at")
     .eq("user_id", context.userId);
   if (error || !data?.length) throw new Error("Workspace unavailable.");
-  const org = data[0].org_id;
+  // Same deterministic choice as resolveWorkspace in nexora.functions.ts.
+  const org = pickWorkspaceOrg(data as any[]);
   requireEmailAdmin(data.filter((r: any) => r.org_id === org).map((r: any) => r.role));
   return { org, actor: context.userId };
 }

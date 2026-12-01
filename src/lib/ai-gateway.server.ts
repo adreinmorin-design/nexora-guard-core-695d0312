@@ -9,7 +9,8 @@
 
 import { validateProviderIdentifier } from "./nexora/provider-evidence";
 
-import { MAX_OUTPUT_TOKENS } from "./nexora/limits";
+import { MAX_OUTPUT_TOKENS, MAX_PROMPT_CHARS } from "./nexora/limits";
+import { canonicalVendor, modelKeyVendor } from "./nexora/vendors";
 
 export type ProviderResult = {
   text: string;
@@ -25,18 +26,32 @@ export type ProviderResult = {
 export class ProviderError extends Error {
   status: number;
   providerRequestId: string | null;
+  /**
+   * False only when the adapter refused before any network request was made,
+   * so the call provably cost nothing upstream and its budget hold can be
+   * released. Anything else is treated as possibly billed.
+   */
+  dispatched: boolean;
   constructor(status: number, message: string, providerRequestId: unknown = null) {
     super(message);
     this.status = status;
     this.providerRequestId = validateProviderIdentifier(providerRequestId);
+    this.dispatched = true;
     this.name = "ProviderError";
+  }
+
+  /** An adapter refusal raised before fetch (configuration or input validation). */
+  static beforeDispatch(status: number, message: string): ProviderError {
+    const error = new ProviderError(status, message);
+    error.dispatched = false;
+    return error;
   }
 }
 
 export type ReadinessState = "CONFIGURED" | "NOT_CONFIGURED";
 
 const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_INPUT_CHARS = 20_000;
+const MAX_INPUT_CHARS = MAX_PROMPT_CHARS;
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 const GOOGLE_GENERATIVE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -45,13 +60,6 @@ export const SYSTEM_PROMPT =
   "You are NEXORA's governed assistant. The request you receive has already passed a deterministic policy engine and may contain redaction tokens such as [REDACTED:EMAIL]. Never attempt to reconstruct redacted values. Answer concisely and professionally.";
 
 export const SUPPORTED_VENDORS = ["openai", "anthropic", "google", "openai-compatible"] as const;
-
-function canonicalVendor(vendor: string): string {
-  const normalized = vendor.trim().toLowerCase();
-  if (["gemini", "google-ai", "google_gemini", "google-generative-ai"].includes(normalized))
-    return "google";
-  return normalized;
-}
 
 function nonEmpty(name: string): string | undefined {
   const value = process.env[name];
@@ -116,7 +124,7 @@ export function validateProviderBaseUrl(raw: string, vendor: string): string {
   try {
     url = new URL(raw);
   } catch {
-    throw new ProviderError(503, `${vendor} provider endpoint is invalid.`);
+    throw ProviderError.beforeDispatch(503, `${vendor} provider endpoint is invalid.`);
   }
   const hostname = url.hostname.toLowerCase();
   const defaultOrigin = DEFAULT_PROVIDER_BASES[vendor]
@@ -134,7 +142,10 @@ export function validateProviderBaseUrl(raw: string, vendor: string): string {
     /(?:^|\.)(?:localhost|local|internal|test|invalid)$/.test(hostname) ||
     (url.origin !== defaultOrigin && !allowed.has(url.origin))
   ) {
-    throw new ProviderError(503, `${vendor} provider endpoint is not in PROVIDER_ALLOWED_ORIGINS.`);
+    throw ProviderError.beforeDispatch(
+      503,
+      `${vendor} provider endpoint is not in PROVIDER_ALLOWED_ORIGINS.`,
+    );
   }
   return url.toString().replace(/\/$/, "");
 }
@@ -246,7 +257,8 @@ async function requestJson(
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let providerRequestId: string | null = null;
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    // Never follow redirects: egress stays on the allowlisted provider origin.
+    const response = await fetch(url, { ...init, redirect: "error", signal: controller.signal });
     providerRequestId =
       validateProviderIdentifier(response.headers.get("x-request-id")) ??
       validateProviderIdentifier(response.headers.get("request-id")) ??
@@ -279,12 +291,12 @@ async function requestJson(
 
 function validatePrompt(prompt: string) {
   if (prompt.length > MAX_INPUT_CHARS)
-    throw new ProviderError(413, "Prompt exceeds the gateway input limit.");
+    throw ProviderError.beforeDispatch(413, "Prompt exceeds the gateway input limit.");
 }
 
 async function runOpenAI(model: string, prompt: string): Promise<ProviderResult> {
   const key = providerKey("openai");
-  if (!key) throw new ProviderError(503, "OpenAI provider is NOT_CONFIGURED.");
+  if (!key) throw ProviderError.beforeDispatch(503, "OpenAI provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
   const base = providerBaseUrl("openai")!;
@@ -320,7 +332,7 @@ async function runOpenAI(model: string, prompt: string): Promise<ProviderResult>
 
 async function runAnthropic(model: string, prompt: string): Promise<ProviderResult> {
   const key = providerKey("anthropic");
-  if (!key) throw new ProviderError(503, "Anthropic provider is NOT_CONFIGURED.");
+  if (!key) throw ProviderError.beforeDispatch(503, "Anthropic provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
   const { json, latencyMs, providerRequestId } = await requestJson(
@@ -353,7 +365,7 @@ async function runAnthropic(model: string, prompt: string): Promise<ProviderResu
 
 async function runGoogle(model: string, prompt: string): Promise<ProviderResult> {
   const key = providerKey("google");
-  if (!key) throw new ProviderError(503, "Google provider is NOT_CONFIGURED.");
+  if (!key) throw ProviderError.beforeDispatch(503, "Google provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
   const modelName = encodeURIComponent(toUpstreamModel(model));
@@ -388,7 +400,8 @@ async function runOpenAiCompatible(
 ): Promise<ProviderResult> {
   const key = providerKey(vendor);
   const base = providerBaseUrl(vendor);
-  if (!key || !base) throw new ProviderError(503, `${vendor} provider is NOT_CONFIGURED.`);
+  if (!key || !base)
+    throw ProviderError.beforeDispatch(503, `${vendor} provider is NOT_CONFIGURED.`);
   validatePrompt(prompt);
   const started = Date.now();
   const url = endpoint(base, "/chat/completions");
@@ -426,8 +439,7 @@ export async function executeProviderRequest(
   modelKey: string,
   prompt: string,
 ): Promise<ProviderResult> {
-  const slash = modelKey.indexOf("/");
-  const vendor = canonicalVendor(slash < 0 ? "openai" : modelKey.slice(0, slash));
+  const vendor = modelKeyVendor(modelKey);
   if (vendor === "openai") return runOpenAI(modelKey, prompt);
   if (vendor === "anthropic") return runAnthropic(modelKey, prompt);
   if (vendor === "google" || vendor === "gemini") return runGoogle(modelKey, prompt);

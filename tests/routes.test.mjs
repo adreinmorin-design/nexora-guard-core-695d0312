@@ -616,3 +616,123 @@ test("every Requests source option is accepted by the listRequests validator", a
   for (const v of optionValues)
     assert.ok(serverValues.includes(v), `option ${v} accepted by server`);
 });
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F8: /api/agent/connect rate-limit key.
+// ---------------------------------------------------------------------------
+test("F8: /api/agent/connect sends a salted per-source hash, never the raw IP", async () => {
+  const { Route: ConnectRoute } = await import("../src/routes/api.agent.connect.ts");
+  const CONNECT = ConnectRoute.options.server.handlers.POST;
+  const calls = [];
+  globalThis.__nexoraTestSupabaseAdmin = {
+    async rpc(fn, args) {
+      calls.push({ fn, args });
+      return { data: null, error: null };
+    },
+  };
+  const connect = (ip) =>
+    CONNECT({
+      request: new Request("https://app.example/api/agent/connect", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(ip ? { "cf-connecting-ip": ip } : {}) },
+        body: JSON.stringify({ client_name: "cli", scope: "requests:read" }),
+      }),
+    });
+  for (const ip of ["198.51.100.7", "198.51.100.7", "203.0.113.9", null]) {
+    const res = await connect(ip);
+    assert.equal(res.status, 200);
+  }
+  const sources = calls.map((c) => c.args.p_source);
+  assert.ok(calls.every((c) => c.fn === "nexora_start_connection"));
+  assert.ok(sources.every((s) => /^[a-f0-9]{64}$/.test(s)));
+  assert.equal(sources[0], sources[1], "same source, same bucket");
+  assert.notEqual(sources[0], sources[2], "different sources, different buckets");
+  assert.notEqual(sources[3], sources[0], "missing header uses a constant bucket");
+  assert.equal(JSON.stringify(calls).includes("198.51.100.7"), false, "raw IP never sent");
+  const { connectionSourceHash } = await import("../src/lib/nexora/connections.server.ts");
+  assert.equal(await connectionSourceHash(null), sources[3]);
+  // Daily rotation: the same IP maps to a different key on another day.
+  assert.notEqual(
+    await connectionSourceHash("198.51.100.7", new Date("2026-01-01T00:00:00Z")),
+    await connectionSourceHash("198.51.100.7", new Date("2026-01-02T00:00:00Z")),
+  );
+});
+
+test("F9: workspace resolution is deterministic for multi-org users", async () => {
+  const { pickWorkspaceOrg } = await import("../src/lib/nexora/request-views.ts");
+  const a = "00000000-0000-4000-8000-00000000000a";
+  const b = "00000000-0000-4000-8000-00000000000b";
+  const rows = [
+    { org_id: b, role: "viewer", created_at: "2026-11-02T00:00:00Z" },
+    { org_id: a, role: "org_admin", created_at: "2026-11-01T00:00:00Z" },
+    { org_id: b, role: "developer", created_at: "2026-11-03T00:00:00Z" },
+  ];
+  assert.equal(pickWorkspaceOrg(rows), a);
+  assert.equal(pickWorkspaceOrg([...rows].reverse()), a, "row order does not matter");
+  assert.equal(
+    pickWorkspaceOrg([
+      { org_id: b, created_at: "2026-11-01T00:00:00Z" },
+      { org_id: a, created_at: "2026-11-01T00:00:00Z" },
+    ]),
+    a,
+    "ties break on org_id",
+  );
+  assert.equal(pickWorkspaceOrg([{ org_id: b, created_at: null }]), b, "single org unchanged");
+  assert.equal(pickWorkspaceOrg([]), null);
+  const source = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../src/lib/nexora.functions.ts", import.meta.url), "utf8");
+  assert.match(source, /const orgId = pickWorkspaceOrg\(/);
+  assert.doesNotMatch(source, /const orgId = data\[0\]\.org_id/);
+});
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F11: inventory upload requires inventory:write.
+// ---------------------------------------------------------------------------
+test("F11: a read-only agent token cannot upload device inventory; inventory:write can", async () => {
+  const { Route: InventoryRoute } = await import("../src/routes/api.agent.inventory.ts");
+  const INVENTORY = InventoryRoute.options.server.handlers.POST;
+  const report = () =>
+    INVENTORY({
+      request: new Request("https://app.example/api/agent/inventory", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${REAL_TOKEN}` },
+        body: JSON.stringify({
+          device_id: "device-0001",
+          platform: "linux",
+          idempotency_key: crypto.randomUUID(),
+          observations: [{ kind: "desktop_app", name: "ChatGPT" }],
+        }),
+      }),
+    });
+  for (const [capabilities, status] of [
+    [["requests:read"], 403],
+    [["requests:read", "inventory:write"], 200],
+  ]) {
+    await withAgentEnv(async ({ db }) => {
+      db.tables.agent_capabilities = capabilities.map((capability, i) => ({
+        id: `c${i}`,
+        org_id: ORG,
+        agent_id: AGENT,
+        capability,
+      }));
+      const res = await report();
+      assert.equal(res.status, status, JSON.stringify(await res.clone().json()));
+      const inventoryWrites = db.writes.filter((w) => w.table === "device_ai_inventory");
+      if (status === 403) {
+        assert.equal(inventoryWrites.length, 0, "no inventory row touched");
+        assert.equal(db.tables.device_ai_inventory, undefined);
+      } else {
+        const upserts = inventoryWrites.filter((w) => w.op === "upsert");
+        assert.equal(upserts.length, 1);
+        assert.equal(upserts[0].payload[0].app_name, "ChatGPT");
+      }
+    });
+  }
+});
+
+test("F1: a model outside the platform catalogue is never offered as executable", async () => {
+  const { isExecutableModel } = await import("../src/lib/nexora/request-views.ts");
+  assert.equal(isExecutableModel("active", "active", "CONFIGURED", true), true);
+  assert.equal(isExecutableModel("active", "active", "CONFIGURED", false), false);
+});

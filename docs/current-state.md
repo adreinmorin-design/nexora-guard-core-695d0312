@@ -376,3 +376,48 @@ schema changes, subscription overrides or backend cutover were performed.
   through the GitHub API: deletions and force pushes blocked, status check `validate` required, pull
   request required with 0 approvals (single maintainer), repository admins and the Lovable app may
   bypass so editor sync keeps working. **DEPLOYED**; enforcement not exercised (**NOT_VERIFIED**).
+
+## 2026-12-01 — Security audit fixes (F1, F3–F14)
+
+A read-only audit on 2026-12-01 reported 14 findings. All except F2 (DLP detector evasion,
+deliberately deferred together with the other DLP improvements; `src/lib/nexora/dlp.ts` is
+unchanged) are fixed in code with regression tests that failed before each fix. Migrations
+`20261201000100` to `20261201000700` are **not applied live** (LIVE APPLY: pending, applied by the
+session owner via the Supabase connector) and the Worker is not deployed, so every item below is
+**IMPLEMENTED**, **NOT_VERIFIED** live. Evidence: `docs/verification-ledger.yaml`
+`security_audit_2026_12_01`.
+
+- F1: `public.platform_models` (service-role writes) is the allowlist of executable model keys
+  and the price source. The gateway BLOCKs, before reservation or provider call, a key outside
+  the active catalogue or whose key prefix, provider row and catalogue vendor disagree, and
+  reserves/charges platform prices. Org admins can no longer write `models` through PostgREST;
+  the Models page shows platform prices and only enables/disables. Trialing orgs are held to a
+  per-plan monthly spend ceiling (Solo $10, Team/Enterprise $25) inside `nexora_reserve`. No
+  existing org row is modified; the owner org's catalogued models keep running, the retired
+  `gemini-2.5-flash` stays non-executable. OpenAI-compatible vendors run only once the platform
+  adds their keys to the catalogue.
+- F3: MCP tool arguments/results are inspected in every key, every scalar (numbers and booleans
+  stringified) and the canonical JSON; keys are redacted too.
+- F4: credential rotation only by the owner or a dominating role covering the agent's
+  capabilities, never reactivating suspended/archived agents; capability grants go through
+  `nexora_grant_agent_capability`, which enforces the granter's roles and audits.
+- F5: direct policy and policy-version writes are revoked from `authenticated`; `savePolicy`
+  writes with the service role; a trigger refuses content changes without a version bump.
+- F6: signed Paddle checkout identity must match a configured plan price and its interval.
+- F7: the outbound (post-redaction) prompt is size-checked before reservation; holds of calls that
+  never reached the provider are released at zero (`nexora_release_reservation`).
+- F8: `/api/agent/connect` is limited per source (HMAC of CF-Connecting-IP with a server key and
+  the date; raw IPs never stored) at 10/min plus a 300/min global ceiling.
+- F9: `org_members` INSERT through PostgREST is limited to the founder's own bootstrap row (no
+  invite-acceptance flow exists yet); multi-org users resolve to the organization joined first.
+- F10: alias-collision sign-up shows the same confirmation as a normal sign-up. Residual: the
+  Auth API still returns HTTP 500 for that case, visible on the network.
+- F11: device inventory upload requires `inventory:write`; agents that already reported inventory
+  were granted it in the migration (audited).
+- F12: provider and failure-summary fetches use `redirect: "error"`.
+- F13: database errors returned to clients are fixed messages; logs carry only operation and
+  error code.
+- F14: nonce-based CSP (`script-src 'self' 'nonce-…' https://cdn.paddle.com`, `default-src`,
+  `connect-src` Supabase + Paddle, `frame-src` Paddle, `frame-ancestors 'none'`). Verified locally
+  on a strict build with Playwright (0 violations on public pages, injected scripts blocked) and
+  UI audit `--skip-login` PASS; Paddle overlay and signed-in pages not verified under the policy.

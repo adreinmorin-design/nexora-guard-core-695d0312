@@ -11,6 +11,7 @@ function fixture(overrides = {}) {
     audits = [],
     reserveCalls = [],
     settleCalls = [],
+    releaseCalls = [],
     reservations = new Set();
   let settled = 0;
   const store = {
@@ -23,6 +24,7 @@ function fixture(overrides = {}) {
       provider_credential_state: "CONFIGURED",
       input_cost_per_1k: 0.01,
       output_cost_per_1k: 0.02,
+      platform: { vendor: "openai", input_cost_per_1k: 0.01, output_cost_per_1k: 0.02 },
     }),
     monthlySpend: async () => 0,
     listPolicies: async () => [policy("LOG")],
@@ -51,6 +53,9 @@ function fixture(overrides = {}) {
       settleCalls.push({ orgId, key });
       settled++;
     },
+    release: async (orgId, key) => {
+      releaseCalls.push({ orgId, key });
+    },
     ...overrides,
   };
   const execute = async (_, prompt) => {
@@ -73,6 +78,7 @@ function fixture(overrides = {}) {
     audits,
     reserveCalls,
     settleCalls,
+    releaseCalls,
     get settled() {
       return settled;
     },
@@ -519,6 +525,7 @@ test("response inspection that throws withholds the output", async () => {
   assert.equal(r.status, "provider_error");
   assert.equal(f.rows.at(-1).response_preview, null);
   assert.equal(f.settled, 0, "ambiguous post-dispatch failure keeps its reservation");
+  assert.equal(f.releaseCalls.length, 0, "ambiguous post-dispatch failure is never released");
 });
 
 test("PRE_RESPONSE evidence failure withholds the provider output", async () => {
@@ -742,6 +749,7 @@ for (const [label, model] of [
         provider_credential_state: "CONFIGURED",
         input_cost_per_1k: 0.0003,
         output_cost_per_1k: 0.0025,
+        platform: { vendor: "google", input_cost_per_1k: 0.0003, output_cost_per_1k: 0.0025 },
         ...model,
       }),
     });
@@ -752,3 +760,263 @@ for (const [label, model] of [
     assert.equal(f.settled, 0);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F1: platform-owned model catalogue and prices.
+// ---------------------------------------------------------------------------
+const catalogued = (extra = {}) => ({
+  model_key: "openai/gpt-4.1",
+  display_name: "GPT-4.1",
+  classification: "frontier",
+  status: "active",
+  provider_status: "active",
+  provider_vendor: "openai",
+  provider_credential_state: "CONFIGURED",
+  input_cost_per_1k: 0.002,
+  output_cost_per_1k: 0.008,
+  platform: { vendor: "openai", input_cost_per_1k: 0.002, output_cost_per_1k: 0.008 },
+  ...extra,
+});
+
+for (const [label, row, modelKey, reason] of [
+  [
+    "a model key that is not in the platform catalogue",
+    catalogued({ model_key: "openai/o1-pro", platform: null }),
+    "openai/o1-pro",
+    /not in the platform model catalogue/,
+  ],
+  [
+    "an OpenAI key attached to a Google provider row",
+    catalogued({ provider_vendor: "google" }),
+    "openai/gpt-4.1",
+    /vendor does not match/,
+  ],
+  [
+    "a key whose prefix differs from its catalogue vendor",
+    catalogued({ platform: { vendor: "google", input_cost_per_1k: 1, output_cost_per_1k: 1 } }),
+    "openai/gpt-4.1",
+    /vendor does not match/,
+  ],
+  [
+    "the audit PoC: openai/o1-pro at a near-zero org price under a google row",
+    catalogued({
+      model_key: "openai/o1-pro",
+      provider_vendor: "google",
+      input_cost_per_1k: 0.0000001,
+      output_cost_per_1k: 0.0000001,
+      platform: null,
+    }),
+    "openai/o1-pro",
+    /not in the platform model catalogue/,
+  ],
+]) {
+  test(`F1: ${label} is BLOCKed before reservation with no provider call`, async () => {
+    const f = fixture({ getModel: async () => row });
+    const result = await f.run({ modelKey });
+    assert.equal(result.decision, "BLOCK");
+    assert.match(result.reason, reason);
+    assert.equal(f.calls.length, 0, "provider never invoked");
+    assert.equal(f.reserveCalls.length, 0, "no budget reservation");
+    assert.equal(f.settled, 0);
+  });
+}
+
+test("F1: a cheap org price cannot slip under the per-request ceiling; platform prices apply", async () => {
+  // Org row claims a near-zero price; the platform price makes this request
+  // cost more than the administrator ceiling, so it is refused before reservation.
+  const f = fixture({
+    getModel: async () => catalogued({ input_cost_per_1k: 0.000001, output_cost_per_1k: 0.000001 }),
+  });
+  const result = await f.run({ modelKey: "openai/gpt-4.1", maxRequestCostUsd: 0.001 });
+  assert.equal(result.decision, "BLOCK");
+  assert.equal(result.deniedBy, "budget");
+  assert.equal(f.calls.length, 0, "provider never invoked");
+  assert.equal(f.reserveCalls.length, 0, "no budget reservation");
+});
+
+test("F1: an allowlisted model is reserved and charged at platform prices, not org prices", async () => {
+  const reserved = [];
+  const f = fixture({
+    getModel: async () => catalogued({ input_cost_per_1k: 0.000001, output_cost_per_1k: 0.000001 }),
+    reserve: async (_, key, cost) => {
+      reserved.push({ key, cost });
+      return { admitted: true, reason: "ok" };
+    },
+  });
+  const result = await f.run({ modelKey: "openai/gpt-4.1" });
+  assert.equal(result.status, "completed");
+  assert.equal(f.calls.length, 1);
+  assert.equal(reserved.length, 1);
+  // Reservation: (bytes + overhead) * input + max output * output, platform prices.
+  const estTokens = new TextEncoder().encode("Hello").length + 1024;
+  const expectedReserve = (estTokens * 0.002 + 1024 * 0.008) / 1000;
+  assert.ok(Math.abs(reserved[0].cost - expectedReserve) < 1e-12);
+  // Charge: 10 input + 10 output tokens from the executor, platform prices.
+  const expectedCost = (10 / 1000) * 0.002 + (10 / 1000) * 0.008;
+  assert.ok(Math.abs(result.usage.costUsd - expectedCost) < 1e-12);
+  assert.equal(f.rows.at(-1).cost_usd, Number(expectedCost.toFixed(6)));
+});
+
+test("F1: makeStore resolves platform prices from platform_models and ignores org prices", async () => {
+  const { makeStore } = await gatewayServer();
+  const org = "00000000-0000-4000-8000-00000000f101";
+  const tables = {
+    models: [
+      {
+        org_id: org,
+        model_key: "openai/gpt-4.1",
+        provider_id: "prov",
+        status: "active",
+        input_cost_per_1k: 0.000001,
+        output_cost_per_1k: 0.000001,
+      },
+      { org_id: org, model_key: "openai/o1-pro", provider_id: "prov", status: "active" },
+    ],
+    providers: [{ id: "prov", org_id: org, vendor: "openai", status: "active" }],
+    platform_models: [
+      {
+        model_key: "openai/gpt-4.1",
+        vendor: "openai",
+        input_cost_per_1k: "0.00200000",
+        output_cost_per_1k: "0.00800000",
+        status: "active",
+      },
+      {
+        model_key: "google/gemini-2.5-flash",
+        vendor: "google",
+        input_cost_per_1k: "0.0003",
+        output_cost_per_1k: "0.0025",
+        status: "retired",
+      },
+    ],
+  };
+  const db = fakeDb(tables, {});
+  globalThis.__nexoraTestSupabaseAdmin = db;
+  const store = makeStore({ supabase: db }, org);
+  const listed = await store.getModel(org, "openai/gpt-4.1");
+  assert.deepEqual(listed.platform, {
+    vendor: "openai",
+    input_cost_per_1k: 0.002,
+    output_cost_per_1k: 0.008,
+  });
+  assert.equal((await store.getModel(org, "openai/o1-pro")).platform, null);
+});
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F7: pre-dispatch validation before reservation;
+// a reservation is never left behind by a call that never left the gateway.
+// ---------------------------------------------------------------------------
+const redactPolicy = {
+  ...policy("REDACT"),
+  conditions: [{ field: "detection_category", op: "in", value: ["email"] }],
+};
+
+async function withFetchSpy(env, fn) {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(env))
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  const savedFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (...args) => {
+    fetchCalls.push(args);
+    throw new Error("network must not be reached");
+  };
+  try {
+    return await fn(fetchCalls);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [k, v] of Object.entries(saved))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
+}
+
+test("F7: a REDACT that grows the prompt past the limit is BLOCKed before reservation", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  await withFetchSpy(
+    { OPENAI_API_KEY: "sk-dummy-not-used", OPENAI_BASE_URL: undefined },
+    async (fetchCalls) => {
+      const f = fixture({ listPolicies: async () => [redactPolicy] });
+      const prompt = "a@b.cc ".repeat(2857); // 19,999 chars; redaction makes it longer
+      assert.ok(prompt.length < 20000);
+      const r = await f.run({ prompt, execute: executeProviderRequest });
+      assert.equal(r.decision, "BLOCK");
+      assert.match(r.reason, /input limit after redaction/);
+      assert.equal(f.reserveCalls.length, 0, "no reservation");
+      assert.equal(fetchCalls.length, 0, "provider never contacted");
+      assert.equal(f.settled, 0);
+      assert.equal(f.releaseCalls.length, 0);
+    },
+  );
+});
+
+test("F7: an adapter refusal before fetch releases the reservation", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  await withFetchSpy(
+    { OPENAI_API_KEY: undefined, OPEN_AI_PLATFORM_API_KEY: undefined },
+    async (fetchCalls) => {
+      // The store says CONFIGURED, but the adapter has no key at dispatch time.
+      const f = fixture();
+      const r = await f.run({ execute: executeProviderRequest });
+      assert.equal(r.status, "provider_error");
+      assert.equal(fetchCalls.length, 0, "provider never contacted");
+      assert.equal(f.reserveCalls.length, 1);
+      assert.equal(f.settled, 0);
+      assert.deepEqual(
+        f.releaseCalls.map((c) => c.key),
+        f.reserveCalls.map((c) => c.key),
+        "the reservation is released, not left behind",
+      );
+    },
+  );
+});
+
+test("F7: a refused executor error (dispatched=false) releases; an ambiguous one keeps", async () => {
+  const refused = fixture();
+  await refused.run({
+    execute: async () => {
+      throw ProviderError.beforeDispatch(413, "Prompt exceeds the gateway input limit.");
+    },
+  });
+  assert.equal(refused.releaseCalls.length, 1);
+  assert.equal(refused.settled, 0);
+
+  const ambiguous = fixture();
+  await ambiguous.run({
+    execute: async () => {
+      throw new ProviderError(504, "Provider request timed out after 30s.");
+    },
+  });
+  assert.equal(ambiguous.releaseCalls.length, 0, "a possibly billed call keeps its hold");
+  assert.equal(ambiguous.settled, 0);
+});
+
+test("F7: an audit outage after reservation releases the hold and never dispatches", async () => {
+  let n = 0;
+  const f = fixture({
+    insertAudit: async (row) => {
+      if (row.action === "gateway.dispatch" && ++n === 1) throw new Error("audit down");
+    },
+  });
+  await assert.rejects(f.run());
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.reserveCalls.length, 1);
+  assert.equal(f.releaseCalls.length, 1);
+});
+
+test("F7: the provider adapters mark pre-fetch refusals as not dispatched", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  await withFetchSpy(
+    { OPENAI_API_KEY: "sk-dummy-not-used", OPENAI_BASE_URL: undefined },
+    async (fetchCalls) => {
+      await assert.rejects(executeProviderRequest("openai/gpt-4.1", "x".repeat(20001)), (error) => {
+        assert.equal(error.name, "ProviderError");
+        assert.equal(error.status, 413);
+        assert.equal(error.dispatched, false);
+        return true;
+      });
+      assert.equal(fetchCalls.length, 0);
+    },
+  );
+});

@@ -11,6 +11,36 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ## [Unreleased]
 
+### Security
+
+- **Models and prices come from the platform catalogue.** Only models in NEXORA's platform
+  catalogue can run, always at platform prices and through the matching provider; organizations
+  choose which catalogue models are enabled. Trial workspaces have a monthly spend ceiling.
+- **Agent credentials and permissions stay within your role.** Rotating an agent's credential
+  needs the agent's owner or a more senior administrator and never reactivates a suspended
+  agent; administrators can only grant agent permissions their own role allows.
+- **Every policy change is versioned and audited.** Policies can be changed only through the
+  console, which records a new version and an audit event each time.
+- **Stricter checkout verification.** Subscription updates are accepted only for the plan and
+  billing interval that were actually purchased.
+- **No budget held by requests that never left NEXORA.** Oversized prompts are refused before any
+  budget is reserved, and a request stopped before reaching the provider releases its hold.
+- **Deeper inspection of tool data.** Tool arguments and results are inspected in every field
+  name and value, including numbers, and redacted before they are sent.
+- **Fairer agent onboarding limits.** Connection requests are rate-limited per source as well as
+  overall, using anonymous hashed keys; IP addresses are not stored.
+- **Members join only with consent.** Organization membership can no longer be added directly
+  through the database API, and users in several organizations always open the same workspace.
+- **Sign-up does not reveal existing accounts.** Sign-up shows the same confirmation message
+  whether or not an address is already in use.
+- **Device inventory needs explicit permission.** Device inventory uploads require the
+  `inventory:write` permission; existing device connectors keep working.
+- **Provider requests never follow redirects**, so data and credentials only go to approved
+  provider addresses.
+- **Fewer internal details in error messages.** Database errors are shown as plain messages.
+- **Content Security Policy.** Pages may only run NEXORA's own scripts and the payment provider's
+  checkout script.
+
 ### Changed
 
 - **Tidier repository.** A Repository Cleanup workflow removes merged branches and archives stale

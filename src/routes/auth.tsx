@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { authErrorMessage } from "@/lib/auth-error-message";
+import { authErrorMessage, signupOutcome } from "@/lib/auth-error-message";
 import { safeNextPath } from "@/lib/safe-next";
 
 export const Route = createFileRoute("/auth")({
@@ -136,9 +136,14 @@ function AuthPage() {
           password,
           options: { emailRedirectTo: `${window.location.origin}/auth` },
         });
-        if (signUpError) throw signUpError;
-        if (!data.session) {
-          setStatus("Check your inbox to confirm this address, then sign in.");
+        // An alias collision looks the same as a sign-up awaiting confirmation.
+        const outcome = signupOutcome(signUpError, Boolean(data?.session));
+        if ("error" in outcome) {
+          setError(outcome.error);
+          return;
+        }
+        if ("status" in outcome) {
+          setStatus(outcome.status);
           return;
         }
       } else {

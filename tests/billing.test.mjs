@@ -52,3 +52,20 @@ test("entitlementDenial gives a structured upgrade verdict and the same messages
     assert.equal(lapsed?.message, "An active NEXORA subscription is required for this feature.");
   }
 });
+
+test("F1: trial spend ceilings in plans.ts match the billing_plans migration", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const sql = await readFile(
+    new URL("../supabase/migrations/20261201000100_platform_model_catalogue.sql", import.meta.url),
+    "utf8",
+  );
+  const [solo, team, enterprise] = PLANS;
+  assert.equal(solo.trialMonthlySpendCapUsd, 10);
+  assert.equal(team.trialMonthlySpendCapUsd, 25);
+  assert.equal(enterprise.trialMonthlySpendCapUsd, 25);
+  assert.match(sql, /trial_monthly_spend_cap_usd = 10\s+WHERE plan_key = 'solo'/);
+  assert.match(
+    sql,
+    /trial_monthly_spend_cap_usd = 25\s+WHERE plan_key IN \('team', 'enterprise'\)/,
+  );
+});

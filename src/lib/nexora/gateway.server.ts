@@ -47,11 +47,29 @@ export function makeStore(context: any, orgId: string): GatewayStore {
           .maybeSingle(),
       );
       if (!provider || provider.org_id !== id) throw new Error("Invalid provider workspace.");
+      // The platform catalogue is read with the service role: it is the
+      // allowlist and price source, never the org row.
+      const platform = await checked(
+        admin
+          .from("platform_models")
+          .select("model_key, vendor, input_cost_per_1k, output_cost_per_1k, status")
+          .eq("model_key", key)
+          .eq("status", "active")
+          .maybeSingle(),
+      );
       return {
         ...row,
         provider_vendor: provider.vendor,
         provider_status: provider.status,
         provider_credential_state: providerReadiness(provider.vendor),
+        platform:
+          platform && platform.model_key === key && platform.status === "active"
+            ? {
+                vendor: String(platform.vendor),
+                input_cost_per_1k: Number(platform.input_cost_per_1k),
+                output_cost_per_1k: Number(platform.output_cost_per_1k),
+              }
+            : null,
       };
     },
     async monthlySpend(id) {
@@ -108,6 +126,10 @@ export function makeStore(context: any, orgId: string): GatewayStore {
     async settle(id, key) {
       scoped(id);
       await checked(admin.rpc("nexora_settle", { p_org: id, p_key: key }));
+    },
+    async release(id, key) {
+      scoped(id);
+      await checked(admin.rpc("nexora_release_reservation", { p_org: id, p_key: key }));
     },
   };
 }

@@ -99,6 +99,8 @@ async function callGemini(
           responseSchema: RESPONSE_SCHEMA,
         },
       }),
+      // Never follow redirects: the key and evidence go only to the allowlisted origin.
+      redirect: "error",
       signal,
     });
     if (!response.ok) {

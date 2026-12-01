@@ -213,6 +213,23 @@ async function seed({ capabilities = ["model:invoke"] } = {}) {
         status: "active",
       },
     ],
+    // Platform catalogue (public.platform_models): the allowlist and price source.
+    platform_models: [
+      {
+        model_key: MODEL,
+        vendor: "google",
+        input_cost_per_1k: "0.00010000",
+        output_cost_per_1k: "0.00040000",
+        status: "active",
+      },
+      {
+        model_key: "openai/gpt-4.1-mini",
+        vendor: "openai",
+        input_cost_per_1k: "0.00040000",
+        output_cost_per_1k: "0.00160000",
+        status: "active",
+      },
+    ],
     policies: [
       policy("p-block-card", 10, "BLOCK", [
         { field: "detection_category", op: "in", value: ["credit_card"] },

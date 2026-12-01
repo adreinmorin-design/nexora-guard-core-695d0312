@@ -16,10 +16,11 @@
  */
 
 import { validateProviderIdentifier } from "./provider-evidence";
+import { canonicalVendor, modelKeyVendor } from "./vendors";
 import { inspect, redact, maskPreview, type Detection } from "./dlp";
 import { evaluate, type Decision, type GovAction, type PolicyRecord } from "./policy-engine";
 import { executeUnderDecision } from "./enforcement";
-import { MAX_OUTPUT_TOKENS, INPUT_OVERHEAD_TOKENS } from "./limits";
+import { MAX_OUTPUT_TOKENS, INPUT_OVERHEAD_TOKENS, MAX_PROMPT_CHARS } from "./limits";
 import {
   legacyActionToPolicyOutcome,
   type EnforcementPoint,
@@ -37,16 +38,29 @@ export type ProviderResult = {
 
 export type ProviderExecutor = (modelKey: string, prompt: string) => Promise<ProviderResult>;
 
+/**
+ * The platform-owned catalogue entry for a model key (public.platform_models).
+ * Only the platform writes it; it is the allowlist of executable keys and the
+ * source of truth for prices. Null when the key is not an active catalogue entry.
+ */
+export type PlatformModel = {
+  vendor: string;
+  input_cost_per_1k: number;
+  output_cost_per_1k: number;
+};
+
 export type ModelRow = {
   model_key: string;
   display_name: string;
   classification: string;
   status: string;
-  input_cost_per_1k: number;
-  output_cost_per_1k: number;
+  /** Org-row prices are informational only; the gateway charges platform prices. */
+  input_cost_per_1k?: number;
+  output_cost_per_1k?: number;
   provider_vendor: string;
   provider_status: string;
   provider_credential_state: string;
+  platform: PlatformModel | null;
 };
 
 export type BudgetRow = {
@@ -79,6 +93,12 @@ export type GatewayStore = {
   insertAudit(row: Record<string, unknown>): Promise<void>;
   reserve(orgId: string, key: string, cost: number): Promise<{ admitted: boolean; reason: string }>;
   settle(orgId: string, key: string): Promise<void>;
+  /**
+   * Releases a reservation at zero cost. Only called when the provider was
+   * provably never contacted (adapter refused before fetch, or dispatch
+   * stopped before the executor ran).
+   */
+  release(orgId: string, key: string): Promise<void>;
 };
 
 export type PipelineTraceEvent = {
@@ -279,6 +299,32 @@ export async function runGovernedRequest(params: {
     });
     return failClosed("Model or provider is not in an active state.");
   }
+  // Platform catalogue: an org row can enable or disable a model, never add
+  // one. The key must be an active platform entry, and the key prefix (which
+  // the adapter routes on), the provider row and the catalogue must agree on
+  // the vendor, so a row cannot borrow another vendor's credential.
+  if (!model.platform) {
+    await trace({
+      stage: "provider_selection",
+      status: "blocked",
+      summary: "Requested model is not in the platform model catalogue.",
+      detail: { modelKey },
+    });
+    return failClosed("Model is not in the platform model catalogue.", "high");
+  }
+  const keyVendor = modelKeyVendor(modelKey);
+  if (
+    keyVendor !== canonicalVendor(model.platform.vendor) ||
+    keyVendor !== canonicalVendor(String(model.provider_vendor ?? ""))
+  ) {
+    await trace({
+      stage: "provider_selection",
+      status: "blocked",
+      summary: "Model vendor does not match its provider.",
+      detail: { modelKey, provider: model.provider_vendor },
+    });
+    return failClosed("Model vendor does not match its provider.", "high");
+  }
   if (model.provider_credential_state !== "CONFIGURED") {
     await trace({
       stage: "provider_selection",
@@ -290,6 +336,10 @@ export async function runGovernedRequest(params: {
   }
   // 2. Deterministic inspection.
   const detections = inspect(prompt);
+  // Computed once: the outbound text for a REDACT decision. Redaction tokens
+  // can make it longer than the original, so its size is checked before any
+  // reservation and it bounds the cost estimate too.
+  const redactedPrompt = redact(prompt, detections);
   const injectionCategories = new Set([
     "prompt_injection",
     "system_prompt_extraction",
@@ -329,10 +379,14 @@ export async function runGovernedRequest(params: {
   // 3. Server-side cost context.
   const monthlySpend = await store.monthlySpend(principal.orgId);
   // UTF-8 bytes conservatively bound token count; include instructions/framing.
-  const estTokens = new TextEncoder().encode(prompt).length + INPUT_OVERHEAD_TOKENS;
+  const encoder = new TextEncoder();
+  const estTokens =
+    Math.max(encoder.encode(prompt).length, encoder.encode(redactedPrompt).length) +
+    INPUT_OVERHEAD_TOKENS;
+  // Platform prices only: org-row prices never reach cost or reservation.
   const prices: [number, number] = [
-    Number(model.input_cost_per_1k),
-    Number(model.output_cost_per_1k),
+    Number(model.platform.input_cost_per_1k),
+    Number(model.platform.output_cost_per_1k),
   ];
   if (prices.some((p) => !Number.isFinite(p) || p <= 0)) {
     return failClosed("Model pricing is missing or invalid.");
@@ -399,6 +453,21 @@ export async function runGovernedRequest(params: {
         finalReason = reason;
         budgetGoverns = true;
       }
+    }
+  }
+
+  // Pre-dispatch validation happens before any reservation: the adapter would
+  // refuse an oversized outbound prompt, so it must never reserve budget.
+  if (["ALLOW", "LOG", "REDACT"].includes(finalAction)) {
+    const outbound = finalAction === "REDACT" ? redactedPrompt : prompt;
+    if (outbound.length > MAX_PROMPT_CHARS) {
+      await trace({
+        stage: "provider_selection",
+        status: "blocked",
+        summary: "Outbound prompt exceeds the gateway input limit.",
+        detail: { outboundChars: outbound.length, limit: MAX_PROMPT_CHARS },
+      });
+      return failClosed("Prompt exceeds the gateway input limit after redaction.");
     }
   }
 
@@ -493,19 +562,28 @@ export async function runGovernedRequest(params: {
   let approvalId: string | null = null;
   let responseDetections: Detection[] = [];
   let reserved = false;
+  // "none": the executor never ran; "refused": the adapter refused before any
+  // network request; "attempted": the provider may have been contacted.
+  const dispatch: { state: "none" | "refused" | "attempted" } = { state: "none" };
   if (["ALLOW", "LOG", "REDACT"].includes(finalAction)) {
     const admission = await store.reserve(principal.orgId, idempotencyKey, estimatedCost);
     if (!admission.admitted) return failClosed(admission.reason, "medium", "budget");
     reserved = true;
     // An audit outage must prevent dispatch, not just hide it after the fact.
-    await audit({
-      action: "gateway.dispatch",
-      resource: "model",
-      resource_id: modelKey,
-      decision: finalAction,
-      result: "reserved",
-      metadata: { idempotencyKey },
-    });
+    try {
+      await audit({
+        action: "gateway.dispatch",
+        resource: "model",
+        resource_id: modelKey,
+        decision: finalAction,
+        result: "reserved",
+        metadata: { idempotencyKey },
+      });
+    } catch (error) {
+      // Nothing was dispatched: do not leave the hold behind.
+      await store.release(principal.orgId, idempotencyKey).catch(() => {});
+      throw error;
+    }
   }
 
   if (finalAction === "BLOCK") status = "blocked";
@@ -534,8 +612,22 @@ export async function runGovernedRequest(params: {
     const gate = await executeUnderDecision<ProviderResult>({
       action: finalAction,
       originalPrompt: prompt,
-      redactedPrompt: redact(prompt, detections),
-      execute: (outbound) => execute(modelKey, outbound),
+      redactedPrompt,
+      execute: async (outbound) => {
+        dispatch.state = "attempted";
+        try {
+          return await execute(modelKey, outbound);
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.name === "ProviderError" &&
+            "dispatched" in error &&
+            error.dispatched === false
+          )
+            dispatch.state = "refused";
+          throw error;
+        }
+      },
     });
 
     if (gate.executed && gate.result) {
@@ -546,9 +638,7 @@ export async function runGovernedRequest(params: {
       latency = result.latencyMs;
       providerRequestId = validateProviderIdentifier(result.providerRequestId);
       providerResponseId = validateProviderIdentifier(result.providerResponseId);
-      costUsd =
-        (inputTokens / 1000) * Number(model.input_cost_per_1k ?? 0) +
-        (outputTokens / 1000) * Number(model.output_cost_per_1k ?? 0);
+      costUsd = (inputTokens / 1000) * prices[0] + (outputTokens / 1000) * prices[1];
 
       // 7. Responses are governed too.
       responseDetections = inspect(result.text);
@@ -784,8 +874,11 @@ export async function runGovernedRequest(params: {
   });
 
   // Unknown provider failures retain the reservation: the upstream may have
-  // billed the call. Never automatically release ambiguous spend.
+  // billed the call. Never automatically release ambiguous spend. A failure
+  // that provably happened before any provider request releases it at zero.
   if (reserved && status !== "provider_error") await store.settle(principal.orgId, idempotencyKey);
+  else if (reserved && dispatch.state !== "attempted")
+    await store.release(principal.orgId, idempotencyKey);
 
   return {
     decision: finalAction,

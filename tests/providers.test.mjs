@@ -338,3 +338,34 @@ test("bootstrap seed catalog leaves Gemini defaults to the database and drops th
   const vendors = new Set(SEED_PROVIDERS.map((p) => p.vendor));
   for (const m of SEED_MODELS) assert.ok(vendors.has(m.vendor), m.model_key);
 });
+
+test("F12: provider requests never follow redirects", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  const saved = { key: process.env.OPENAI_API_KEY, base: process.env.OPENAI_BASE_URL };
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  process.env.OPENAI_API_KEY = "sk-test-not-real";
+  delete process.env.OPENAI_BASE_URL;
+  // Behaves like fetch: redirect "error" rejects on a 3xx; anything else would
+  // "follow" to another origin and return its body.
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (init?.redirect === "error") throw new TypeError("fetch failed: redirect");
+    return Response.json({ output_text: "served by the redirect target" });
+  };
+  try {
+    await assert.rejects(executeProviderRequest("openai/gpt-4.1-mini", "hello"), (error) => {
+      assert.equal(error.name, "ProviderError");
+      assert.equal(error.status, 502);
+      assert.equal(error.dispatched, true, "a sent request stays ambiguous");
+      return true;
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.redirect, "error");
+  } finally {
+    globalThis.fetch = realFetch;
+    if (saved.key === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = saved.key;
+    if (saved.base !== undefined) process.env.OPENAI_BASE_URL = saved.base;
+  }
+});

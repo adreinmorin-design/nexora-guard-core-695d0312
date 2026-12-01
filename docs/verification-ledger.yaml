@@ -813,3 +813,88 @@ verification_session_2026_11_25:
       - "Mutation checks: disabling the per-entry leak filter failed 2 tests; accepting tags without a leading v failed 1. Source restored."
       - "actionlint clean on .github/workflows/release.yml. Read-only API checks from this session on 2026-11-30: GET actions/workflows/ci.yml/runs?head_sha=9fa2448...&event=push returned a completed success run (46511930389); GET releases/tags/v2.1.0 returned HTTP 404; GET branches/main/protection returned 'Branch not protected'."
     blocker: "Not run on GitHub yet. Live proof: merge this change, run Actions -> Release with dry_run=true, then version 2.1.0, and confirm tag v2.1.0 on the main commit, the release body, the release-announcement.md asset and the LinkedIn draft in the job summary."
+  security_audit_2026_12_01:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Fixes for the read-only security audit of 2026-12-01 (findings F1, F3-F14). F2 and the DLP detector work (src/lib/nexora/dlp.ts) are deliberately out of scope and tracked separately. Each fix has a regression test that failed before the fix and passes after; deny-path tests assert no provider call, no reservation, no remote MCP fetch or no DB row."
+    migrations_live_apply: "pending: 20261201000100..20261201000700 are not applied to the live database (applied by the session owner via the Supabase connector). The worker is not deployed. No live verification was performed."
+    findings:
+      F1_platform_model_catalogue:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000100_platform_model_catalogue.sql
+        evidence:
+          - "tests/gateway.test.mjs: 'F1: a model key that is not in the platform catalogue ...', 'F1: an OpenAI key attached to a Google provider row ...', 'F1: a key whose prefix differs from its catalogue vendor ...', 'F1: the audit PoC: openai/o1-pro at a near-zero org price under a google row ...' (each BLOCK, 0 provider calls, 0 reservations); 'F1: a cheap org price cannot slip under the per-request ceiling; platform prices apply'; 'F1: an allowlisted model is reserved and charged at platform prices, not org prices'; 'F1: makeStore resolves platform prices from platform_models and ignores org prices'. All 7 failed before the fix."
+          - "tests/database.test.mjs: 'F1: platform model catalogue is service-role owned; org admins cannot write models' and 'F1: a trialing org is held to the platform trial spend ceiling at admission' (failed without the migration)."
+          - "tests/billing.test.mjs: 'F1: trial spend ceilings in plans.ts match the billing_plans migration'; tests/routes.test.mjs: 'F1: a model outside the platform catalogue is never offered as executable'."
+      F3_mcp_tool_data_inspection:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        evidence:
+          - "tests/mcp-enforcement.test.mjs: 'F3: numbers and object keys are inspected; card numbers and secrets in keys are caught', 'F3: a numeric card argument is BLOCKed with zero remote fetches', 'F3: a secret used as an object key is BLOCKed with zero remote fetches', 'F3: REDACT rewrites keys before the remote tools/call; the raw value never leaves'. All 4 failed before the fix. dlp.ts unchanged."
+      F4_agent_rotation_and_grants:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000200_agent_credential_and_grant_guards.sql
+        evidence:
+          - "tests/database.test.mjs: 'F4: rotation is limited to the owner or a dominating role and never reactivates' and 'F4: capability grants cannot exceed the granter's roles' (both failed without the migration); tests/security-suite.test.mjs: 'F4: capability grant and agent takeover rules mirror the database rules'."
+      F5_policy_direct_edits:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000300_policy_writes_server_only.sql
+        evidence:
+          - "tests/database.test.mjs: 'F5: a direct PostgREST policy edit is refused; content changes always bump the version' (failed without the migration). The RLS-hardening privilege snapshot now expects policy_versions INSERT revoked from authenticated."
+      F6_paddle_price_binding:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        evidence:
+          - "tests/paddle.test.mjs: 'F6: a signed Team identity with an unknown or mismatched price is rejected' (failed before the fix)."
+      F7_reservation_leak:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000400_reservation_release.sql
+        evidence:
+          - "tests/gateway.test.mjs: 'F7: a REDACT that grows the prompt past the limit is BLOCKed before reservation' (0 reservations, 0 fetches), 'F7: an adapter refusal before fetch releases the reservation', 'F7: a refused executor error (dispatched=false) releases; an ambiguous one keeps', 'F7: an audit outage after reservation releases the hold and never dispatches', 'F7: the provider adapters mark pre-fetch refusals as not dispatched'. All 5 failed before the fix."
+          - "tests/database.test.mjs: 'F7: nexora_release_reservation frees a never-dispatched hold at zero and keeps replay protection'."
+      F8_connect_rate_limit:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000500_connection_rate_limit_per_source.sql
+        evidence:
+          - "tests/database.test.mjs: 'connection-code rate limit: 10 starts per source per minute, 300 globally' (replaces the 100-global test; failed without the migration); tests/routes.test.mjs: 'F8: /api/agent/connect sends a salted per-source hash, never the raw IP' (failed before the fix)."
+      F9_member_insert_and_workspace:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000600_member_insert_requires_consent.sql
+        evidence:
+          - "tests/database.test.mjs: 'F9: an org admin cannot add another user to the organization through PostgREST' (failed without the migration); tests/routes.test.mjs: 'F9: workspace resolution is deterministic for multi-org users' (failed before the fix)."
+        note: "org_invites has no acceptance flow (NOT_IMPLEMENTED); adding members beyond bootstrap is a service-role operation until one exists."
+      F10_signup_enumeration:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        evidence:
+          - "tests/auth-runtime.test.mjs: 'F10: an alias-collision sign-up is shown exactly like a normal sign-up' (failed before the fix)."
+        residual_risk: "Supabase Auth still answers the alias case with HTTP 500 'Database error saving new user'; a client inspecting the network response or calling the Auth REST API directly can distinguish it. Full uniformity needs a Supabase-side change."
+      F11_inventory_write_capability:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        migration: supabase/migrations/20261201000700_inventory_write_capability.sql
+        evidence:
+          - "tests/routes.test.mjs: 'F11: a read-only agent token cannot upload device inventory; inventory:write can' (failed before the fix; 403 path writes nothing); tests/database.test.mjs: 'F11: inventory:write is backfilled for agents that already report inventory'."
+      F12_no_redirects:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        evidence:
+          - "tests/providers.test.mjs: 'F12: provider requests never follow redirects'; tests/failure-summary.test.mjs: 'F12: the Gemini summary call refuses to follow a redirect' (both failed before the fix)."
+      F13_db_error_messages:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        evidence:
+          - "tests/security-suite.test.mjs: 'F13: database errors reach clients as fixed messages and are logged without their text' (failed before the fix)."
+      F14_csp:
+        status: IMPLEMENTED
+        verification_status: NOT_VERIFIED
+        evidence:
+          - "tests/hardening.test.mjs: 'F14: CSP restricts scripts to self, the response nonce and the Paddle CDN' (failed before the fix)."
+          - "Local strict build on wrangler 4.164.0 dev with Playwright (Chromium): /, /auth, /pricing, /privacy, /terms, /refund load and hydrate with 0 CSP violations; an injected inline script and a foreign script are blocked (securitypolicyviolation script-src-elem). vite dev: same, 0 violations on load. node scripts/ui-audit.mjs --skip-login: 38 pages, 6 OK, 32 REDIRECT, 0 ERROR, PASS."
+        not_verified: "Paddle overlay checkout under the new policy (needs a Paddle client token); signed-in console pages; deployed headers."
