@@ -1,9 +1,16 @@
 import "./lib/error-capture";
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { notifySlackAlert, type AlertCategory } from "./lib/monitoring.server";
-import { applySecurityHeaders } from "./lib/security-headers";
+import { applySecurityHeaders, createCspNonce } from "./lib/security-headers";
+
+// One CSP nonce per request: the router reads it (src/lib/csp-nonce.ts) for
+// its inline hydration scripts, and the response header allows exactly it.
+const cspNonceStore = new AsyncLocalStorage<string>();
+globalThis.__nexoraCspNonce = () => cspNonceStore.getStore();
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -105,10 +112,11 @@ export default {
       }
 
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
+      const nonce = createCspNonce();
+      const response = await cspNonceStore.run(nonce, () => handler.fetch(request, env, ctx));
       const normalized = await normalizeCatastrophicSsrResponse(response);
       await alertServerFailure(request, normalized);
-      return applySecurityHeaders(request, normalized);
+      return applySecurityHeaders(request, normalized, normalized === response ? nonce : null);
     } catch (error) {
       console.error(error);
       const response = new Response(renderErrorPage(), {
