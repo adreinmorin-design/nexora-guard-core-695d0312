@@ -730,3 +730,9 @@ test("F11: a read-only agent token cannot upload device inventory; inventory:wri
     });
   }
 });
+
+test("F1: a model outside the platform catalogue is never offered as executable", async () => {
+  const { isExecutableModel } = await import("../src/lib/nexora/request-views.ts");
+  assert.equal(isExecutableModel("active", "active", "CONFIGURED", true), true);
+  assert.equal(isExecutableModel("active", "active", "CONFIGURED", false), false);
+});

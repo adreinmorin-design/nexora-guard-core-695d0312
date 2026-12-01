@@ -10,7 +10,9 @@
 -- What it changes:
 --   1. public.platform_models: the allowlist of executable model keys with
 --      authoritative prices (USD per 1k tokens). Only service_role writes it;
---      authenticated may read it. The vendor is the model_key prefix (CHECK).
+--      authenticated may read it. The vendor is the model_key prefix (CHECK);
+--      an OpenAI-compatible vendor (NEXORA_<VENDOR>_API_KEY) executes only
+--      once the platform adds its model keys here.
 --      Seeded with the current catalogue: the two Gemini models registered by
 --      20261130000200, the three OpenAI models in src/lib/nexora/catalog.ts,
 --      anthropic/claude-haiku-5-5 (Anthropic list price $0.10/$0.50 per 1M
@@ -46,7 +48,7 @@
 
 CREATE TABLE IF NOT EXISTS public.platform_models (
   model_key text PRIMARY KEY CHECK (model_key ~ '^[a-z0-9-]+/[A-Za-z0-9._-]+$'),
-  vendor text NOT NULL CHECK (vendor IN ('openai', 'anthropic', 'google')),
+  vendor text NOT NULL CHECK (vendor ~ '^[a-z0-9][a-z0-9-]*$'),
   display_name text NOT NULL,
   context_window integer CHECK (context_window IS NULL OR context_window > 0),
   input_cost_per_1k numeric(12,8) NOT NULL CHECK (input_cost_per_1k > 0),
