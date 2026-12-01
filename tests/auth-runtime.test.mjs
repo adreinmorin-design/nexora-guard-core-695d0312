@@ -57,3 +57,21 @@ test("auth error mapping hides the signup trigger failure behind a non-enumerati
   );
   assert.equal(authErrorMessage("not an error"), "Authentication failed.");
 });
+
+test("F10: an alias-collision sign-up is shown exactly like a normal sign-up", async () => {
+  const { signupOutcome, SIGNUP_CONFIRMATION_MESSAGE } =
+    await import("../src/lib/auth-error-message.ts");
+  const normal = signupOutcome(null, false);
+  const alias = signupOutcome(new Error("Database error saving new user"), false);
+  assert.deepEqual(alias, normal, "indistinguishable on the page");
+  assert.deepEqual(normal, { status: SIGNUP_CONFIRMATION_MESSAGE });
+  assert.deepEqual(signupOutcome(null, true), { session: true });
+  assert.deepEqual(signupOutcome(new Error("Password should be at least 8 characters"), false), {
+    error: "Password should be at least 8 characters",
+  });
+  const page = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../src/routes/auth.tsx", import.meta.url), "utf8");
+  assert.match(page, /signupOutcome\(signUpError/);
+  assert.doesNotMatch(page, /if \(signUpError\) throw signUpError/);
+});
