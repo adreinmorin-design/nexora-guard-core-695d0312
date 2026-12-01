@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./node_modules/**)",
+      "Read(./.output/**)",
+      "Read(./ui-audit/**)",
+      "Read(./bun.lock)",
+      "Read(./src/routeTree.gen.ts)",
+      "Read(./.env*)"
+    ],
+    "allow": [
+      "Bash(bun run test:*)",
+      "Bash(bun run lint)",
+      "Bash(bash scripts/verify-all.sh)",
+      "Bash(git status)",
+      "Bash(git diff:*)"
+    ]
+  }
+}
