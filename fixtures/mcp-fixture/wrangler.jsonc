@@ -1,0 +1,12 @@
+// Fixture MCP server for the live MCP proof (docs/proofs/p0-3a-live-mcp-path.md).
+// Deployed by .github/workflows/deploy-mcp-fixture.yml. Holds no secrets.
+{
+  "name": "nexora-mcp-fixture",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "COUNTER", "class_name": "FixtureCounter" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FixtureCounter"] }],
+}

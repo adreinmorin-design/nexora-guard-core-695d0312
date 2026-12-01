@@ -24,7 +24,7 @@
     "desktop:discover": "node scripts/nexora-desktop-discovery.mjs",
     "test:email": "node --import ./tests/resolve-ts.mjs --test tests/email.test.mjs",
     "test:governance": "node --import ./tests/resolve-ts.mjs --test tests/governance-core.test.mjs",
-    "test:mcp": "node --import ./tests/resolve-ts.mjs --test tests/mcp-enforcement.test.mjs",
+    "test:mcp": "node --import ./tests/resolve-ts.mjs --test tests/mcp-enforcement.test.mjs tests/mcp-fixture.test.mjs",
     "test:routes": "node --import ./tests/resolve-ts.mjs --test tests/routes.test.mjs",
     "test:openai": "node --import ./tests/resolve-ts.mjs --test tests/openai-compat.test.mjs",
     "test:export": "node --import ./tests/resolve-ts.mjs --test tests/audit-export.test.mjs",

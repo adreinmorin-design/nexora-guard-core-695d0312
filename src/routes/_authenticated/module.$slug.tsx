@@ -17,10 +17,13 @@ import {
 import { AGENT_TABS, MODULE_REDIRECTS, moduleTitle } from "@/components/nexora/sections";
 import {
   createAgent,
+  getAgentWorkbench,
   listControlPlane,
+  manageAgentTools,
   manageControlPlane,
   runSecurityTests,
   type ControlMutation,
+  type ToolAdminInput,
 } from "@/lib/nexora.functions";
 
 export const Route = createFileRoute("/_authenticated/module/$slug")({
@@ -86,7 +89,18 @@ const FIELDS: Record<string, Column[]> = {
     ["Endpoint", "url", (r) => mono(r.url)],
     ["Transport", "transport"],
     ["Status", "status", (r) => <StatusBadge value={r.status} />],
-    ["Server credential", "readiness", (r) => <StatusBadge value={String(r.readiness ?? "")} />],
+    [
+      "Server credential",
+      "readiness",
+      (r) => (
+        <div className="space-y-1">
+          <StatusBadge value={String(r.readiness ?? "")} />
+          {r.readiness === "CREDENTIAL_REQUIRED" && (
+            <div className="text-xs text-muted-foreground">Worker secret {mono(r.secret_name)}</div>
+          )}
+        </div>
+      ),
+    ],
   ],
   "ai-discovery": [
     ["Device", "device_label"],
@@ -178,6 +192,7 @@ function ModuleContent({ slug }: { slug: string }) {
   const client = useQueryClient();
   const create = useServerFn(createAgent);
   const manage = useServerFn(manageControlPlane);
+  const manageTools = useServerFn(manageAgentTools);
   const [message, setMessage] = useState("");
   const query = useModule(slug, slug !== "security-tests");
   const roles: string[] = query.data?.workspace.roles ?? [];
@@ -198,8 +213,17 @@ function ModuleContent({ slug }: { slug: string }) {
       await client.invalidateQueries();
     },
   });
-  const pending = mutation.isPending || creation.isPending;
-  const error = mutation.error || creation.error;
+  const discovery = useMutation({
+    mutationFn: (serverId: string) => manageTools({ data: { action: "discover", serverId } }),
+    onSuccess: async (result: any) => {
+      setMessage(
+        `Discovered ${result?.discovered ?? 0} tools. Approve each tool before granting it.`,
+      );
+      await client.invalidateQueries();
+    },
+  });
+  const pending = mutation.isPending || creation.isPending || discovery.isPending;
+  const error = mutation.error || creation.error || discovery.error;
 
   const tabs = slug === "agent-registry" || slug === "agent-tools" ? AGENT_TABS : undefined;
   const header = (
@@ -268,7 +292,7 @@ function ModuleContent({ slug }: { slug: string }) {
         action: "register-mcp",
         name: value("name"),
         url: value("url"),
-        authMode: "bearer",
+        authMode: value("authMode") === "none" ? "none" : "bearer",
       });
     if (slug === "settings")
       mutation.mutate({ action: "rename-organization", name: value("name") });
@@ -276,7 +300,7 @@ function ModuleContent({ slug }: { slug: string }) {
 
   const rows: any[] = query.data?.rows ?? [];
   const fields = FIELDS[slug] ?? [];
-  const actions = (slug === "agent-registry" || slug === "agent-tools") && canAgent;
+  const actions = ["agent-registry", "agent-tools", "mcp-gateway"].includes(slug) && canAgent;
   const showForm =
     (canAgent && ["agent-registry", "agent-tools", "mcp-gateway"].includes(slug)) ||
     (canAdmin && slug === "settings");
@@ -338,16 +362,25 @@ function ModuleContent({ slug }: { slug: string }) {
               </>
             )}
             {slug === "mcp-gateway" && (
-              <label>
-                HTTPS endpoint
-                <input
-                  className={inputStyle}
-                  name="url"
-                  type="url"
-                  placeholder="https://example.com/mcp"
-                  required
-                />
-              </label>
+              <>
+                <label>
+                  HTTPS endpoint
+                  <input
+                    className={inputStyle}
+                    name="url"
+                    type="url"
+                    placeholder="https://example.com/mcp"
+                    required
+                  />
+                </label>
+                <label>
+                  Server credential
+                  <select className={inputStyle} name="authMode" defaultValue="bearer">
+                    <option value="bearer">Bearer token (Worker secret)</option>
+                    <option value="none">None</option>
+                  </select>
+                </label>
+              </>
             )}
             {slug === "agent-tools" && (
               <>
@@ -434,6 +467,18 @@ function ModuleContent({ slug }: { slug: string }) {
                             </button>
                           ))}
                       </div>
+                    ) : slug === "mcp-gateway" ? (
+                      <button
+                        className={secondaryButton}
+                        disabled={pending || r.readiness !== "READY"}
+                        aria-label={`Discover tools on ${r.name}`}
+                        onClick={() => {
+                          setMessage("");
+                          discovery.mutate(r.id);
+                        }}
+                      >
+                        Discover tools
+                      </button>
                     ) : (
                       <button
                         className={secondaryButton}
@@ -448,6 +493,7 @@ function ModuleContent({ slug }: { slug: string }) {
           }
         />
       )}
+      {slug === "mcp-gateway" && canAgent && <McpToolsSection servers={rows} />}
       {slug === "latency" && <ErrorsSection />}
     </div>
   );
@@ -472,6 +518,143 @@ function ModuleTable({
         ...(extra ? [extra.render(r)] : []),
       ])}
     />
+  );
+}
+
+// Approve discovered tools and grant them to agents. A tool is callable only when it is
+// active, its server is active and the agent holds both the grant and its capability.
+function McpToolsSection({ servers }: { servers: any[] }) {
+  const client = useQueryClient();
+  const load = useServerFn(getAgentWorkbench);
+  const manage = useServerFn(manageAgentTools);
+  const query = useQuery({ queryKey: ["mcp-tools"], queryFn: () => load(), retry: false });
+  const [message, setMessage] = useState("");
+  const mutation = useMutation({
+    mutationFn: (data: ToolAdminInput) => manage({ data }),
+    onSuccess: async () => {
+      setMessage("Saved.");
+      await client.invalidateQueries();
+    },
+  });
+  const tools: any[] = query.data?.tools ?? [];
+  const agents: any[] = query.data?.agents ?? [];
+  const grants: any[] = query.data?.grants ?? [];
+  const toolName = (id: string) => tools.find((t) => t.id === id)?.remote_name ?? id;
+  const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
+  const serverName = (id: string) => servers.find((s) => s.id === id)?.name ?? id;
+
+  function grant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setMessage("");
+    const form = new FormData(event.currentTarget);
+    mutation.mutate({
+      action: "grant",
+      agentId: String(form.get("agent") ?? ""),
+      toolId: String(form.get("tool") ?? ""),
+      requiresApproval: form.get("requiresApproval") === "on",
+    });
+  }
+
+  if (query.isLoading) return <LoadingState rows={2} />;
+  if (query.error)
+    return <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />;
+  return (
+    <section className="space-y-3">
+      <h2 className="font-display text-lg font-semibold">Tools and grants</h2>
+      {mutation.error && (
+        <p role="alert" className="text-sm text-critical">
+          {mutation.error.message}
+        </p>
+      )}
+      {message && (
+        <p role="status" className="text-sm text-allow">
+          {message}
+        </p>
+      )}
+      <DataTable
+        columns={["Server", "Tool", "Tool ID", "Capability", "Status", "Action"]}
+        empty={{
+          title: "No discovered tools",
+          body: "Discover tools on a ready MCP server above.",
+        }}
+        rows={tools.map((t) => [
+          serverName(t.server_id),
+          t.remote_name,
+          mono(t.id),
+          mono(t.required_capability),
+          <StatusBadge value={t.status} />,
+          <button
+            className={secondaryButton}
+            disabled={mutation.isPending}
+            aria-label={`${t.status === "active" ? "Suspend" : "Approve"} tool ${t.remote_name}`}
+            onClick={() =>
+              mutation.mutate({
+                action: "tool-status",
+                toolId: t.id,
+                status: t.status === "active" ? "suspended" : "active",
+              })
+            }
+          >
+            {t.status === "active" ? "Suspend" : "Approve"}
+          </button>,
+        ])}
+      />
+      <Panel>
+        <h3 className="mb-3 text-sm font-semibold">Grant a tool to an agent</h3>
+        <form onSubmit={grant} className="grid max-w-xl gap-3 text-sm">
+          <label>
+            Agent
+            <select className={inputStyle} name="agent" required>
+              <option value="">Select an agent</option>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Tool
+            <select className={inputStyle} name="tool" required>
+              <option value="">Select an approved tool</option>
+              {tools
+                .filter((t) => t.status === "active")
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.remote_name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" name="requiresApproval" defaultChecked />
+            Require human approval for each call
+          </label>
+          <div>
+            <button className={secondaryButton} disabled={mutation.isPending} type="submit">
+              Grant tool
+            </button>
+          </div>
+        </form>
+      </Panel>
+      <DataTable
+        columns={["Agent", "Tool", "Approval", "Action"]}
+        empty={{ title: "No tool grants", body: "Agents cannot call any MCP tool yet." }}
+        rows={grants.map((g) => [
+          agentName(g.agent_id),
+          toolName(g.tool_id),
+          g.requires_approval ? "Required" : "Not required",
+          <button
+            className={secondaryButton}
+            disabled={mutation.isPending}
+            aria-label={`Revoke ${toolName(g.tool_id)} from ${agentName(g.agent_id)}`}
+            onClick={() => mutation.mutate({ action: "revoke", grantId: g.id })}
+          >
+            Revoke
+          </button>,
+        ])}
+      />
+    </section>
   );
 }
 
