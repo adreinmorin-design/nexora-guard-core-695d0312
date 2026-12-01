@@ -2243,3 +2243,57 @@ test("F11: inventory:write is also backfilled for connectors whose earlier repor
     await db.close();
   }
 });
+
+test("2026-12-01 migration verification script passes after 000100..000800 and catches regressions", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
+      CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+      CREATE SCHEMA supabase_migrations;
+      CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY, name text);
+    `);
+    const names = (await readdir("supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
+    for (const name of names) {
+      await db.exec(await readFile("supabase/migrations/" + name, "utf8"));
+      // The Supabase connector records the filename stem as `name`.
+      await db.query("INSERT INTO supabase_migrations.schema_migrations VALUES($1,$2)", [
+        name.slice(0, 14),
+        name.replace(/\.sql$/, ""),
+      ]);
+    }
+    const script = await readFile("scripts/verify-migrations-20261201.sql", "utf8");
+    const failing = async () => (await db.query(script)).rows.filter((r) => !r.ok).map((r) => r.id);
+    assert.deepEqual(await failing(), [], "every check passes on a correctly migrated database");
+
+    // Mutation checks: undoing each control is reported by the script.
+    for (const [sql, id] of [
+      ["GRANT UPDATE ON public.models TO authenticated", 13],
+      ["GRANT UPDATE ON public.policies TO authenticated", 30],
+      ["ALTER TABLE public.policies DISABLE TRIGGER policies_version_guard", 31],
+      ["GRANT EXECUTE ON FUNCTION public.nexora_release_reservation(uuid,text) TO anon", 40],
+      [
+        "UPDATE public.billing_plans SET trial_monthly_spend_cap_usd = NULL WHERE plan_key = 'solo'",
+        15,
+      ],
+      [
+        'CREATE POLICY "admin add member" ON public.org_members FOR INSERT TO authenticated WITH CHECK (true)',
+        60,
+      ],
+      ["DELETE FROM supabase_migrations.schema_migrations WHERE name LIKE '20261201000800%'", 2],
+    ]) {
+      await db.exec("BEGIN");
+      try {
+        await db.exec(sql);
+        assert.ok((await failing()).includes(id), `check ${id} catches: ${sql}`);
+      } finally {
+        await db.exec("ROLLBACK");
+      }
+    }
+  } finally {
+    await db.close();
+  }
+});
