@@ -83,11 +83,13 @@ export async function withMcp<T>(
     ...(session ? { "Mcp-Session-Id": session } : {}),
     ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
   });
+  // Redirects are never followed ("manual": a 3xx is not ok and is rejected below).
+  // The Workers runtime rejects redirect "error", so it must not be used.
   const call = async (method: string, params: Record<string, unknown> = {}) => {
     const id = ++nextId;
     const res = await fetcher(url, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       signal,
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
@@ -108,7 +110,7 @@ export async function withMcp<T>(
       throw new Error("MCP server does not support the required tools protocol.");
     const notified = await fetcher(url, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       signal,
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
@@ -121,7 +123,7 @@ export async function withMcp<T>(
       await fetcher(url, {
         method: "DELETE",
         headers: headers(),
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(2000),
       })
         .then((r) => r.body?.cancel())

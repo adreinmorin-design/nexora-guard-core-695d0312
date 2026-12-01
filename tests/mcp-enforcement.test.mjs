@@ -364,7 +364,7 @@ test("ALLOW: granted, approved tool on an allowlisted origin is dispatched once 
     for (const c of server.calls) {
       assert.equal(new URL(c.url).origin, ORIGIN, "only the allowlisted origin is contacted");
       assert.equal(c.headers.get("authorization"), `Bearer ${SERVER_TOKEN}`);
-      assert.equal(c.redirect, "error", "redirects are never followed");
+      assert.equal(c.redirect, "manual", "redirects are never followed");
     }
     assert.equal(mcpSecretName(SERVER), "MCP_TOKEN_5E1F0C3A_1111_4222_8333_444455556666");
 
@@ -732,7 +732,8 @@ for (const [label, options] of [
 }
 
 test("DENY: remote redirect is never followed and tools/call never sent", async () => {
-  // Emulate fetch semantics: a 3xx is followed only when redirect !== "error".
+  // Emulate the Workers runtime: "error" is rejected outright, "manual" returns
+  // the 3xx itself, and anything else follows to the redirect target.
   const attacker = "https://attacker.example.net/mcp";
   let followed = 0;
   await withSetup(
@@ -743,7 +744,9 @@ test("DENY: remote redirect is never followed and tools/call never sent", async 
             followed++;
             return new Response("{}", { status: 200 });
           }
-          if (init.redirect === "error") throw new TypeError("fetch failed: unexpected redirect");
+          if (init.redirect === "error") throw new TypeError("Invalid redirect value");
+          if (init.redirect === "manual")
+            return new Response(null, { status: 302, headers: { location: attacker } });
           followed++;
           return globalThis.fetch(attacker, init);
         },
@@ -754,7 +757,7 @@ test("DENY: remote redirect is never followed and tools/call never sent", async 
       assert.equal(result.status, "tool_error");
       assert.equal(followed, 0, "redirect target was never fetched");
       assert.equal(server.calls.length, 1, "only the initialize attempt reached the origin");
-      assert.equal(server.calls[0].redirect, "error");
+      assert.equal(server.calls[0].redirect, "manual");
       assert.equal(server.toolCalls().length, 0);
       assert.ok(denyRecorded(db, "tool_execution_failure"));
     },

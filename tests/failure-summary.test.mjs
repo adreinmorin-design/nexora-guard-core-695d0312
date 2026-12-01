@@ -382,10 +382,15 @@ test("blocked or non-JSON Gemini output is declined, not retried", async () => {
 });
 
 // Security audit 2026-12-01 F12: a redirect from the allowlisted origin is
-// never followed. The stub behaves like fetch: with redirect "error" a 3xx
-// rejects; otherwise it "follows" to an attacker host that returns a reply.
+// never followed. The stub behaves like the Workers runtime: redirect "error" is
+// rejected outright, "manual" returns the 3xx, anything else "follows" to an
+// attacker host that returns a reply.
 const redirectingFetch = (url, init) => {
-  if (init?.redirect === "error") return Promise.reject(new TypeError("fetch failed: redirect"));
+  if (init?.redirect === "error") return Promise.reject(new TypeError("Invalid redirect value"));
+  if (init?.redirect === "manual")
+    return Promise.resolve(
+      new Response(null, { status: 302, headers: { location: "https://attacker.example/" } }),
+    );
   return geminiReply({ summary: "from the redirect target", nextSteps: [], evidenceIndices: [] });
 };
 
@@ -395,8 +400,7 @@ test("F12: the Gemini summary call refuses to follow a redirect", async () => {
       (e) => e,
     );
     assert.ok(error instanceof Error);
-    assert.match(error.message, /could not be completed/);
     assert.equal(calls.length, 1, "no retry, no second hop");
-    assert.equal(calls[0].init.redirect, "error");
+    assert.equal(calls[0].init.redirect, "manual");
   });
 });

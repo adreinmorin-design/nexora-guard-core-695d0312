@@ -346,26 +346,47 @@ test("F12: provider requests never follow redirects", async () => {
   const calls = [];
   process.env.OPENAI_API_KEY = "sk-test-not-real";
   delete process.env.OPENAI_BASE_URL;
-  // Behaves like fetch: redirect "error" rejects on a 3xx; anything else would
-  // "follow" to another origin and return its body.
+  // Behaves like the Workers runtime: redirect "error" is rejected outright,
+  // "manual" returns the 3xx itself, and anything else follows to another origin.
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), init });
-    if (init?.redirect === "error") throw new TypeError("fetch failed: redirect");
+    if (init?.redirect === "error") throw new TypeError("Invalid redirect value");
+    if (init?.redirect === "manual")
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://attacker.example/" },
+      });
     return Response.json({ output_text: "served by the redirect target" });
   };
   try {
     await assert.rejects(executeProviderRequest("openai/gpt-4.1-mini", "hello"), (error) => {
       assert.equal(error.name, "ProviderError");
       assert.equal(error.status, 502);
-      assert.equal(error.dispatched, true, "a sent request stays ambiguous");
+      assert.match(error.message, /redirect/);
       return true;
     });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].init.redirect, "error");
+    assert.equal(calls.length, 1, "the redirect target is never requested");
+    assert.equal(calls[0].init.redirect, "manual");
   } finally {
     globalThis.fetch = realFetch;
     if (saved.key === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = saved.key;
     if (saved.base !== undefined) process.env.OPENAI_BASE_URL = saved.base;
   }
+});
+
+test('Workers compatibility: no outbound fetch uses redirect "error" (the runtime rejects it)', async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const offenders = [];
+  const walk = async (dir) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) await walk(path);
+      else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) {
+        if (/redirect:\s*["']error["']/.test(await readFile(path, "utf8"))) offenders.push(path);
+      }
+    }
+  };
+  await walk("src");
+  assert.deepEqual(offenders, []);
 });

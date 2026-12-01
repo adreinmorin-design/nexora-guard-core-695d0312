@@ -100,7 +100,8 @@ async function callGemini(
         },
       }),
       // Never follow redirects: the key and evidence go only to the allowlisted origin.
-      redirect: "error",
+      // "manual" (a 3xx is not ok and fails below); Workers rejects redirect "error".
+      redirect: "manual",
       signal,
     });
     if (!response.ok) {

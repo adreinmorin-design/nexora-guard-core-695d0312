@@ -813,12 +813,16 @@ verification_session_2026_11_25:
       - "Mutation checks: disabling the per-entry leak filter failed 2 tests; accepting tags without a leading v failed 1. Source restored."
       - "actionlint clean on .github/workflows/release.yml. Read-only API checks from this session on 2026-11-30: GET actions/workflows/ci.yml/runs?head_sha=9fa2448...&event=push returned a completed success run (46511930389); GET releases/tags/v2.1.0 returned HTTP 404; GET branches/main/protection returned 'Branch not protected'."
     blocker: "Not run on GitHub yet. Live proof: merge this change, run Actions -> Release with dry_run=true, then version 2.1.0, and confirm tag v2.1.0 on the main commit, the release body, the release-announcement.md asset and the LinkedIn draft in the job summary."
+  workers_redirect_compat:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Outbound fetches (provider adapters, failure summary, remote MCP transport) use redirect 'manual' and treat any 3xx/opaque redirect as a failure; redirect 'error' is rejected by the Workers runtime. Regression tests model workerd semantics (error throws, manual returns the 3xx, follow reaches the redirect target) and a source scan forbids redirect 'error' under src/. Mutation check: reverting to 'error' fails 5 tests. Live verification: re-run Live Agent Proof after deploy."
   live_agent_path:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
     scope: "Roadmap P0.2: valid agent credential -> /api/agent -> nexora_claim_agent admission -> governed model execution -> persisted request, governed execution, execution events and governance audit linkage; plus forged credential, idempotency replay, restricted-data BLOCK (no provider call) and post-revocation deny paths."
     proof: "Workflow .github/workflows/live-agent-proof.yml runs scripts/live-agent-proof.mjs (device flow with console consent via Playwright as the E2E user). Expected evidence and the read-only SQL readback: docs/proofs/p0-2-live-agent-path.md."
-    evidence: "none yet: run the workflow, then read back the ids it reports."
+    evidence: "Run 46594302808 (2026-12-01 ~06:57Z) against the live Worker: 10/11 steps passed: forged credential 403; device-flow connect 200; console consent; credential issued; credential accepted 200; idempotency replay 403; restricted-data request BLOCK with 0 tokens/$0/no provider id (findings credit_card, phone; request 018e784d-d728-4157-b85b-411f4507171e); agent disconnected; revoked credential 403. FAILED: governed request 684fa6ff-1404-4399-af66-b431a22ac9ef ended provider_error (execution b2299f76-435b-469f-a415-b6b8a236beb1: identity, permissions, pii, injection, budget, provider_selection passed; execution failed with providerStatus 502 'could not be completed'; audit persisted). Root cause: F12 set fetch redirect 'error', which the Workers runtime rejects (reproduced in workerd/wrangler 4.164.0: 'Invalid redirect value, must be one of follow or manual'), so every live provider call since the 02:53Z deploy (and every remote MCP call, which already used it) failed closed before leaving the Worker. Fixed by redirect 'manual' + 3xx rejection (workers_redirect_compat). Re-run pending."
   security_audit_2026_12_01:
     status: DEPLOYED
     verification_status: NOT_VERIFIED
