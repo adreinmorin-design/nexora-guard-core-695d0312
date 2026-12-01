@@ -1,0 +1,108 @@
+name: Live Agent Proof
+
+# Roadmap P0.2: proves the live agent path against a deployed host with the E2E test
+# account. It connects a new agent through the device flow (console consent via
+# Playwright), runs one governed model request, a replay, and a restricted-data
+# request that must be blocked before the provider, then disconnects the agent.
+# The run makes one small provider call on the E2E organization's trial.
+# Evidence (ids, HTTP statuses, decisions, usage; no credential or prompt text) is
+# uploaded as an artifact; see docs/proofs/p0-2-live-agent-path.md for the SQL readback.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Catalogue model key for the governed request"
+        required: false
+        default: "google/gemini-flash-lite-latest"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-agent-proof
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_VERSION: 1.63.0
+    steps:
+      - name: Check credentials and target
+        shell: bash
+        env:
+          E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
+          E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
+          # Only the repository variable: E2E credentials are typed into the target's
+          # sign-in page, so a dispatch input must never choose the host.
+          TARGET_HOST: ${{ vars.NEXORA_HOST }}
+        run: |
+          set -euo pipefail
+          if [ -z "$E2E_EMAIL" ] || [ -z "$E2E_PASSWORD" ] || [ -z "$TARGET_HOST" ]; then
+            echo "::error::E2E_EMAIL, E2E_PASSWORD and the repository variable NEXORA_HOST are required."
+            exit 1
+          fi
+          echo "::add-mask::$E2E_EMAIL"
+          base="${TARGET_HOST%/}"
+          case "$base" in
+            https://*) ;;
+            http://*) echo "::error::NEXORA_HOST must use https."; exit 1 ;;
+            *) base="https://$base" ;;
+          esac
+          echo "NEXORA_BASE_URL=$base" >> "$GITHUB_ENV"
+          echo "proof_target=$base"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      - name: Install Playwright and Chromium (temporary directory)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pw_dir="$RUNNER_TEMP/playwright"
+          mkdir -p "$pw_dir"
+          cd "$pw_dir"
+          printf '{"name":"live-agent-proof-runner","private":true}\n' > package.json
+          bun add --exact "playwright@$PLAYWRIGHT_VERSION"
+          ./node_modules/.bin/playwright install --with-deps chromium
+          echo "NODE_PATH=$pw_dir/node_modules" >> "$GITHUB_ENV"
+
+      - name: Run live agent proof
+        shell: bash
+        env:
+          E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
+          E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
+          PROOF_MODEL: ${{ inputs.model }}
+        run: node scripts/live-agent-proof.mjs --out live-agent-proof.json
+
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f live-agent-proof.json ]; then
+            {
+              echo "## Live agent proof"
+              echo '```json'
+              cat live-agent-proof.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No evidence file; see the run step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: live-agent-proof-${{ github.run_id }}
+          path: live-agent-proof.json
+          if-no-files-found: warn
+          retention-days: 30

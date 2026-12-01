@@ -813,6 +813,12 @@ verification_session_2026_11_25:
       - "Mutation checks: disabling the per-entry leak filter failed 2 tests; accepting tags without a leading v failed 1. Source restored."
       - "actionlint clean on .github/workflows/release.yml. Read-only API checks from this session on 2026-11-30: GET actions/workflows/ci.yml/runs?head_sha=9fa2448...&event=push returned a completed success run (46511930389); GET releases/tags/v2.1.0 returned HTTP 404; GET branches/main/protection returned 'Branch not protected'."
     blocker: "Not run on GitHub yet. Live proof: merge this change, run Actions -> Release with dry_run=true, then version 2.1.0, and confirm tag v2.1.0 on the main commit, the release body, the release-announcement.md asset and the LinkedIn draft in the job summary."
+  live_agent_path:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Roadmap P0.2: valid agent credential -> /api/agent -> nexora_claim_agent admission -> governed model execution -> persisted request, governed execution, execution events and governance audit linkage; plus forged credential, idempotency replay, restricted-data BLOCK (no provider call) and post-revocation deny paths."
+    proof: "Workflow .github/workflows/live-agent-proof.yml runs scripts/live-agent-proof.mjs (device flow with console consent via Playwright as the E2E user). Expected evidence and the read-only SQL readback: docs/proofs/p0-2-live-agent-path.md."
+    evidence: "none yet: run the workflow, then read back the ids it reports."
   security_audit_2026_12_01:
     status: DEPLOYED
     verification_status: NOT_VERIFIED
