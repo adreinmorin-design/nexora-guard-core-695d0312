@@ -92,6 +92,18 @@ jobs:
             exit 0
           fi
 
+          # Delete only if the remote branch still points at the commit that was planned
+          # (and, for unmerged branches, archived). A push made while this job runs makes
+          # the lease fail, so the newer commit is never deleted.
+          safe_delete() {
+            if git push --quiet --force-with-lease="refs/heads/$1:$2" origin --delete "$1"; then
+              return 0
+            fi
+            echo "::warning::$1 changed since it was planned; kept"
+            echo "- Kept \`$1\`: it changed while cleanup ran" >> "$GITHUB_STEP_SUMMARY"
+            return 1
+          }
+
           failed=0
           for b in "${unmerged[@]}"; do
             sha=$(git rev-parse "origin/$b")
@@ -109,14 +121,15 @@ jobs:
               gh api -X PATCH "repos/$REPO/pulls/$pr" -f state=closed >/dev/null
               echo "Closed PR #$pr" >> "$GITHUB_STEP_SUMMARY"
             done
-            git push --quiet origin --delete "$b"
+            safe_delete "$b" "$sha" || failed=1
           done
           for b in "${merged[@]}"; do
+            sha=$(git rev-parse "origin/$b")
             for pr in $(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$b" --jq '.[].number'); do
               gh api -X PATCH "repos/$REPO/pulls/$pr" -f state=closed >/dev/null
               echo "Closed PR #$pr (branch already merged)" >> "$GITHUB_STEP_SUMMARY"
             done
-            git push --quiet origin --delete "$b"
+            safe_delete "$b" "$sha" || failed=1
           done
 
           IFS=',' read -ra issues <<< "$CLOSE_ISSUES"
