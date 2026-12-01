@@ -257,7 +257,8 @@ async function requestJson(
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let providerRequestId: string | null = null;
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    // Never follow redirects: egress stays on the allowlisted provider origin.
+    const response = await fetch(url, { ...init, redirect: "error", signal: controller.signal });
     providerRequestId =
       validateProviderIdentifier(response.headers.get("x-request-id")) ??
       validateProviderIdentifier(response.headers.get("request-id")) ??
