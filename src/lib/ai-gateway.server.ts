@@ -245,6 +245,8 @@ function mapUpstreamStatus(status: number): ProviderError {
   if (status === 404) return new ProviderError(400, "Requested model is unavailable upstream.");
   if (status === 429) return new ProviderError(429, "Provider rate limit reached. Retry shortly.");
   if (status >= 500) return new ProviderError(502, "Provider is temporarily unavailable.");
+  if (status === 0 || (status >= 300 && status < 400))
+    return new ProviderError(502, "Provider redirected the request; redirects are not followed.");
   return new ProviderError(502, "Provider rejected the request.");
 }
 
@@ -258,7 +260,8 @@ async function requestJson(
   let providerRequestId: string | null = null;
   try {
     // Never follow redirects: egress stays on the allowlisted provider origin.
-    const response = await fetch(url, { ...init, redirect: "error", signal: controller.signal });
+    // "manual", not "error": the Workers runtime rejects redirect "error" outright.
+    const response = await fetch(url, { ...init, redirect: "manual", signal: controller.signal });
     providerRequestId =
       validateProviderIdentifier(response.headers.get("x-request-id")) ??
       validateProviderIdentifier(response.headers.get("request-id")) ??
