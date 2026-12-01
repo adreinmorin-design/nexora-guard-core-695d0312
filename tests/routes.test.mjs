@@ -685,3 +685,48 @@ test("F9: workspace resolution is deterministic for multi-org users", async () =
   assert.match(source, /const orgId = pickWorkspaceOrg\(/);
   assert.doesNotMatch(source, /const orgId = data\[0\]\.org_id/);
 });
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F11: inventory upload requires inventory:write.
+// ---------------------------------------------------------------------------
+test("F11: a read-only agent token cannot upload device inventory; inventory:write can", async () => {
+  const { Route: InventoryRoute } = await import("../src/routes/api.agent.inventory.ts");
+  const INVENTORY = InventoryRoute.options.server.handlers.POST;
+  const report = () =>
+    INVENTORY({
+      request: new Request("https://app.example/api/agent/inventory", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${REAL_TOKEN}` },
+        body: JSON.stringify({
+          device_id: "device-0001",
+          platform: "linux",
+          idempotency_key: crypto.randomUUID(),
+          observations: [{ kind: "desktop_app", name: "ChatGPT" }],
+        }),
+      }),
+    });
+  for (const [capabilities, status] of [
+    [["requests:read"], 403],
+    [["requests:read", "inventory:write"], 200],
+  ]) {
+    await withAgentEnv(async ({ db }) => {
+      db.tables.agent_capabilities = capabilities.map((capability, i) => ({
+        id: `c${i}`,
+        org_id: ORG,
+        agent_id: AGENT,
+        capability,
+      }));
+      const res = await report();
+      assert.equal(res.status, status, JSON.stringify(await res.clone().json()));
+      const inventoryWrites = db.writes.filter((w) => w.table === "device_ai_inventory");
+      if (status === 403) {
+        assert.equal(inventoryWrites.length, 0, "no inventory row touched");
+        assert.equal(db.tables.device_ai_inventory, undefined);
+      } else {
+        const upserts = inventoryWrites.filter((w) => w.op === "upsert");
+        assert.equal(upserts.length, 1);
+        assert.equal(upserts[0].payload[0].app_name, "ChatGPT");
+      }
+    });
+  }
+});

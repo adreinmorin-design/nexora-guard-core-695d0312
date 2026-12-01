@@ -64,6 +64,14 @@ export const Route = createFileRoute("/api/agent/inventory")({
           return reply({ error: "Valid enrolled agent credential required." }, 403);
         }
 
+        // Uploading inventory is a write: a read-only agent token cannot do it.
+        try {
+          const { requireCapability } = await import("@/lib/nexora/agents.server");
+          await requireCapability(agent.org_id, agent.id, "inventory:write");
+        } catch {
+          return reply({ error: "This agent credential is not allowed to upload inventory." }, 403);
+        }
+
         try {
           const { requireOrgEntitlement } = await import("@/lib/nexora/entitlements.server");
           await requireOrgEntitlement(agent.org_id, "device_ai_discovery");

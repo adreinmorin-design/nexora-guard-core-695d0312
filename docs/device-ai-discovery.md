@@ -44,8 +44,14 @@ can report the same bounded observation schema as `browser_extension` or
    ```
 
 The collector posts to `/api/agent/inventory`. The server verifies the agent
-credential, organization, active Team-or-Enterprise entitlement and report size
-before storing any observation.
+credential, the agent's `inventory:write` capability, organization, active
+Team-or-Enterprise entitlement and report size before storing any observation.
+A credential without `inventory:write` (for example a read-only
+`requests:read` connection) gets 403 and nothing is stored. Grant the
+capability when connecting the device (scope `inventory:write`, grantable by
+platform, organization, security or agent administrators) or from the agent's
+capability list. Agents that had already reported inventory received the
+capability in migration `20261201000700_inventory_write_capability.sql`.
 
 ## Continuous discovery
 

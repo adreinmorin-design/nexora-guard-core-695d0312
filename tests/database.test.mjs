@@ -2100,3 +2100,85 @@ test("F9: an org admin cannot add another user to the organization through Postg
     await db.close();
   }
 });
+
+test("F11: inventory:write is backfilled for agents that already report inventory", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
+      CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+    `);
+    const names = (await readdir("supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
+    const target = "20261201000700_inventory_write_capability.sql";
+    for (const name of names.filter((n) => n < target))
+      await db.exec(await readFile("supabase/migrations/" + name, "utf8"));
+    const owner = "00000000-0000-4000-8000-0000000011a1";
+    const org = "00000000-0000-4000-8000-0000000011a2";
+    const device = "00000000-0000-4000-8000-0000000011a3";
+    const reader = "00000000-0000-4000-8000-0000000011a4";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'i','i',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES($1,$3,'d','d',$4,'active'),($2,$3,'r','r',$4,'active')",
+      [device, reader, org, owner],
+    );
+    await db.query(
+      "INSERT INTO agent_capabilities(org_id,agent_id,capability,granted_by) VALUES($1,$2,'requests:read',$3),($1,$4,'requests:read',$3)",
+      [org, device, owner, reader],
+    );
+    for (const key of ["a".repeat(64), "b".repeat(64)])
+      await db.query(
+        "INSERT INTO device_ai_inventory(org_id,agent_id,device_fingerprint,platform,observation_key,observation_type,app_name) VALUES($1,$2,$3,'linux',$4,'desktop_app','ChatGPT')",
+        [org, device, "c".repeat(64), key],
+      );
+    await db.exec(await readFile("supabase/migrations/" + target, "utf8"));
+    // Idempotent replay.
+    await db.exec(await readFile("supabase/migrations/" + target, "utf8"));
+    const caps = await db.query(
+      "SELECT agent_id, capability, granted_by FROM agent_capabilities WHERE capability='inventory:write'",
+    );
+    assert.deepEqual(caps.rows, [
+      { agent_id: device, capability: "inventory:write", granted_by: owner },
+    ]);
+    const audited = await db.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE action='agent.capability_backfilled'",
+    );
+    assert.equal(audited.rows[0].n, 1);
+
+    // Connect flow: the scope can be requested; only agent administration roles grant it.
+    const dev = "00000000-0000-4000-8000-0000000011a5";
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'developer')", [
+      org,
+      dev,
+    ]);
+    await db.query(
+      "SELECT nexora_start_connection($1,'ABCDEF0011','Collector',ARRAY['inventory:write']::text[],$2)",
+      ["d".repeat(64), "e".repeat(64)],
+    );
+    await assert.rejects(
+      db.query(
+        "SELECT nexora_consent_connection('ABCDEF0011',$1,$2,true,ARRAY['inventory:write']::text[])",
+        [org, dev],
+      ),
+      /Role cannot grant inventory uploads/,
+    );
+    const aid = (
+      await db.query(
+        "SELECT nexora_consent_connection('ABCDEF0011',$1,$2,true,ARRAY['inventory:write']::text[]) AS id",
+        [org, owner],
+      )
+    ).rows[0].id;
+    assert.ok(aid);
+  } finally {
+    await db.close();
+  }
+});

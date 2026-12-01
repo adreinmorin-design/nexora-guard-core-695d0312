@@ -5,6 +5,7 @@ export const CONNECTION_SCOPES = {
   "model:invoke": "Run AI requests through policies and budgets (may incur provider charges)",
   "findings:resolve": "Resolve or reopen security findings",
   "audit:export": "Export governance records (requests, findings, audit and execution evidence)",
+  "inventory:write": "Upload the AI apps and local runtimes found on this device",
 } as const;
 export type ConnectionScope = keyof typeof CONNECTION_SCOPES;
 export const DEFAULT_CONNECTION_SCOPES: ConnectionScope[] = [
