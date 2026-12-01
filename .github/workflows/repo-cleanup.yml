@@ -1,0 +1,130 @@
+name: Repository Cleanup
+
+# Manual branch and pull-request housekeeping.
+#
+# - Branches already merged into main are deleted (their commits are in main).
+# - Unmerged branches are first preserved under a hidden ref refs/archive/<branch>
+#   (not listed as a branch or tag on GitHub, restorable at any time), verified,
+#   and only then deleted. Open pull requests from those branches are closed with
+#   a comment saying where the work is archived.
+# - Branches listed in `keep`, and main, are never touched.
+#
+# dry_run (default) only prints the plan. Restore an archived branch with:
+#   git fetch origin refs/archive/<branch>:refs/heads/<branch> && git push origin <branch>
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print the plan"
+        type: boolean
+        default: true
+      keep:
+        description: "Comma-separated branches to keep (main is always kept)"
+        type: string
+        default: "claude/jolly-clarke-3fpdpu"
+      close_issues:
+        description: "Comma-separated issue numbers to close as obsolete (optional)"
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: repo-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      KEEP: ${{ inputs.keep }}
+      CLOSE_ISSUES: ${{ inputs.close_issues }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Plan and apply
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*'
+
+          declare -A keep=([main]=1)
+          IFS=',' read -ra extra <<< "$KEEP"
+          for b in "${extra[@]}"; do b="${b//[[:space:]]/}"; [ -n "$b" ] && keep["$b"]=1; done
+
+          merged=() unmerged=()
+          while IFS= read -r ref; do
+            b="${ref#refs/remotes/origin/}"
+            [ "$b" = "HEAD" ] && continue
+            [ -n "${keep[$b]:-}" ] && continue
+            if git merge-base --is-ancestor "$ref" origin/main; then merged+=("$b"); else unmerged+=("$b"); fi
+          done < <(git for-each-ref --format='%(refname)' refs/remotes/origin/)
+
+          {
+            echo "## Repository cleanup ($([ "$DRY_RUN" = "true" ] && echo "dry run" || echo "applied"))"
+            echo
+            echo "Kept: main${KEEP:+, $KEEP}"
+            echo
+            echo "### Merged into main: delete (${#merged[@]})"
+            for b in "${merged[@]}"; do echo "- \`$b\`"; done
+            echo
+            echo "### Unmerged: archive to refs/archive/<branch>, then delete (${#unmerged[@]})"
+            for b in "${unmerged[@]}"; do
+              echo "- \`$b\` ($(git rev-list --count "origin/main..origin/$b") commits not in main, last $(git log -1 --format=%cs "origin/$b"))"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: nothing changed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          failed=0
+          for b in "${unmerged[@]}"; do
+            sha=$(git rev-parse "origin/$b")
+            git push --quiet origin "$sha:refs/archive/$b"
+            remote=$(git ls-remote origin "refs/archive/$b" | cut -f1)
+            if [ "$remote" != "$sha" ]; then
+              echo "::error::archive of $b not confirmed; branch kept"
+              failed=1
+              continue
+            fi
+            # Comment on and close any open pull request from this branch.
+            for pr in $(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$b" --jq '.[].number'); do
+              gh api -X POST "repos/$REPO/issues/$pr/comments" \
+                -f body="Closing as stale during repository cleanup. The branch \`$b\` is preserved at \`refs/archive/$b\` ($sha). Restore with: \`git fetch origin refs/archive/$b:refs/heads/$b && git push origin $b\`" >/dev/null
+              gh api -X PATCH "repos/$REPO/pulls/$pr" -f state=closed >/dev/null
+              echo "Closed PR #$pr" >> "$GITHUB_STEP_SUMMARY"
+            done
+            git push --quiet origin --delete "$b"
+          done
+          for b in "${merged[@]}"; do
+            for pr in $(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$b" --jq '.[].number'); do
+              gh api -X PATCH "repos/$REPO/pulls/$pr" -f state=closed >/dev/null
+              echo "Closed PR #$pr (branch already merged)" >> "$GITHUB_STEP_SUMMARY"
+            done
+            git push --quiet origin --delete "$b"
+          done
+
+          IFS=',' read -ra issues <<< "$CLOSE_ISSUES"
+          for n in "${issues[@]}"; do
+            n="${n//[[:space:]]/}"
+            [[ "$n" =~ ^[0-9]+$ ]] || continue
+            gh api -X POST "repos/$REPO/issues/$n/comments" -f body="Closing as obsolete during repository cleanup." >/dev/null
+            gh api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=not_planned >/dev/null
+            echo "Closed issue #$n" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$failed"

@@ -799,6 +799,13 @@ verification_session_2026_11_25:
     evidence:
       - "tests/routes.test.mjs: 15 console paths accepted (including /connect-agent, /connect-agent?code=..., /admin/billing?plan=team, /gateway/requests?actor=agent); 34 rejected values including //host, /\\host, backslashes, tab, newline, leading space, %2F%2F, dot-segment escapes, http:/, javascript:, data:, absolute URLs, /auth, /api/*, /v1/*, /_serverFn, near-miss prefixes and an over-long value; the prefix list equals the authenticated route files."
     blocker: "Not deployed. Live proof: open a deep console link while signed out and land on it after sign-in; an external next stays on /overview."
+  repo_cleanup:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: ".github/workflows/repo-cleanup.yml (workflow_dispatch; dry_run default true; keep list; close_issues). Branches merged into main are deleted. Unmerged branches are pushed to refs/archive/<branch>, the archive ref is read back with git ls-remote and must equal the branch SHA before the branch is deleted; open PRs from them are commented and closed. main and the keep list are never touched. Removed the stale top-level .readme (pointed at the retired Lovable host) and roadmap.md (completed checklist); both remain in git history."
+    evidence:
+      - "actionlint clean. Pre-cleanup inventory 2026-12-01: 59 branches (21 merged into main, 37 unmerged, last commits 2026-09-16..2026-10-17), 4 stale open PRs (#19, #20, #47, #48), 1 obsolete open issue (#22)."
+    blocker: "Not run yet. Branch deletion and ref writes are refused through this session's GitHub proxy, so cleanup runs as a workflow with the repository's own token."
   release_process:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED

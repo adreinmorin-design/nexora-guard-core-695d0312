@@ -172,6 +172,24 @@ the changelog section, then run **Actions → Release** with that version. The w
 publishes the release and attaches LinkedIn, X and newsletter drafts (never posted automatically).
 See [`docs/releasing.md`](docs/releasing.md).
 
+## GitHub workflows
+
+| Workflow                  | When it runs                | What it does                                                |
+| ------------------------- | --------------------------- | ----------------------------------------------------------- |
+| CI                        | Every PR and push to `main` | Lint, format, types, build and every test suite             |
+| Deploy                    | After CI passes on `main`   | Builds and deploys the Cloudflare Worker                    |
+| Release                   | Manual                      | Tags `vX.Y.Z`, publishes the GitHub Release and post drafts |
+| UI Audit                  | Manual                      | Signs in and checks every console page (read-only)          |
+| Production Smoke          | Manual                      | Probes public and protected endpoints on the live site      |
+| Live Tenant Isolation     | Manual                      | Proves one organization cannot read another's data          |
+| Worker Diagnostics        | Manual                      | Lists Worker secret names and captures logs for one request |
+| Configure Main Protection | Manual (admin token)        | Applies the branch-protection rules for `main`              |
+| Repository Cleanup        | Manual (dry run by default) | Deletes merged branches; archives then deletes stale ones   |
+
+Stale branches removed by Repository Cleanup are kept under the hidden ref `refs/archive/<branch>`
+and can be restored with
+`git fetch origin refs/archive/<branch>:refs/heads/<branch> && git push origin <branch>`.
+
 ## Deployment order
 
 1. Apply every migration in `supabase/migrations`.
