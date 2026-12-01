@@ -268,7 +268,7 @@ export function normalizeSiteUrl(value) {
 }
 
 export function siteUrlFromReadme(readme) {
-  const match = /^Live site:\s*<?(https:\/\/[^\s>)]+)>?/m.exec(readme);
+  const match = /^\**Live site:\**\s*<?(https:\/\/[^\s>)]+)>?/m.exec(readme);
   return match ? match[1] : null;
 }
 

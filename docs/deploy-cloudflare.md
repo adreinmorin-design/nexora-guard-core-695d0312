@@ -1,8 +1,8 @@
 # Deploying to Cloudflare Workers
 
-Status: IMPLEMENTED, NOT_VERIFIED. No deploy has run from this repository's
-workflow yet; treat the target as unverified until a `deploy.yml` run and the
-smoke workflow both pass against it.
+Status: DEPLOYED. `deploy.yml` publishes the `nexora-guard` Worker after CI passes on `main`
+(live at <https://nexora-guard.adreinmorin.workers.dev>); see `docs/verification-ledger.yaml`
+for which behaviours are runtime-verified.
 
 ## How the build is produced
 
