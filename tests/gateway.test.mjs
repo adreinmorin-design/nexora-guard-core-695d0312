@@ -1020,3 +1020,56 @@ test("F7: the provider adapters mark pre-fetch refusals as not dispatched", asyn
     },
   );
 });
+
+test("F1 follow-up: /v1/models lists only active platform catalogue models of the provider's vendor", async () => {
+  const org = "00000000-0000-4000-8000-00000000f1a1";
+  const agent = "00000000-0000-4000-8000-00000000f1a2";
+  const saved = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  try {
+    const tables = {
+      agents: [
+        {
+          id: agent,
+          org_id: org,
+          owner_id: "u",
+          status: "active",
+          credential_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      ],
+      models: [
+        // Catalogued, matching vendor: listed.
+        { org_id: org, model_key: "openai/gpt-4.1", provider_id: "p", status: "active" },
+        // Pre-catalogue org row that the gateway now blocks: not listed.
+        { org_id: org, model_key: "openai/o1-pro", provider_id: "p", status: "active" },
+        // Retired in the catalogue: not listed.
+        { org_id: org, model_key: "openai/gpt-3.5", provider_id: "p", status: "active" },
+        // Catalogued for another vendor than its provider row: not listed.
+        {
+          org_id: org,
+          model_key: "anthropic/claude-haiku-5-5",
+          provider_id: "p",
+          status: "active",
+        },
+      ],
+      org_members: [{ org_id: org, user_id: "u", role: "org_admin" }],
+      providers: [{ id: "p", org_id: org, vendor: "openai", status: "active" }],
+      platform_models: [
+        { model_key: "openai/gpt-4.1", vendor: "openai", status: "active" },
+        { model_key: "openai/gpt-3.5", vendor: "openai", status: "retired" },
+        { model_key: "anthropic/claude-haiku-5-5", vendor: "anthropic", status: "active" },
+      ],
+    };
+    globalThis.__nexoraTestSupabaseAdmin = fakeDb(tables, {});
+    const { listAgentModels } = await import("../src/lib/nexora/agents.server.ts");
+    const listed = await listAgentModels(org, agent);
+    assert.deepEqual(
+      listed.map((m) => m.modelKey),
+      ["openai/gpt-4.1"],
+    );
+  } finally {
+    if (saved === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = saved;
+    delete globalThis.__nexoraTestSupabaseAdmin;
+  }
+});

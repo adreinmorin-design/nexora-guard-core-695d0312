@@ -19,6 +19,8 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 - **Agent credentials and permissions stay within your role.** Rotating an agent's credential
   needs the agent's owner or a more senior administrator and never reactivates a suspended
   agent; administrators can only grant agent permissions their own role allows.
+- **Agent model lists match what can run.** The OpenAI-compatible `/v1/models` endpoint lists
+  only models that the gateway will execute.
 - **Every policy change is versioned and audited.** Policies can be changed only through the
   console, which records a new version and an audit event each time.
 - **Stricter checkout verification.** Subscription updates are accepted only for the plan and

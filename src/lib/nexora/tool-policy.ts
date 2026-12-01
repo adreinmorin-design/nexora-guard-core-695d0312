@@ -66,7 +66,13 @@ export function redactToolData(value: unknown, key = "", depth = 0): any {
       let safeKey = redactText(k);
       for (let n = 2; Object.prototype.hasOwnProperty.call(out, safeKey); n++)
         safeKey = `${redactText(k)}#${n}`;
-      out[safeKey] = redactToolData(v, k, depth + 1);
+      // defineProperty keeps keys such as "__proto__" as own data properties.
+      Object.defineProperty(out, safeKey, {
+        value: redactToolData(v, k, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }

@@ -495,12 +495,13 @@ export async function runAgentOperation(
 
 /**
  * Models an agent may target: active models of the agent's own organization
- * whose provider is active and has a server-configured credential. The
+ * whose provider is active and has a server-configured credential, and whose
+ * key is an active platform catalogue entry of the provider's vendor. The
  * organization always comes from the authenticated credential.
  */
 export async function listAgentModels(orgId: string, agentId: string) {
   await activeAgent(orgId, agentId);
-  const [models, providers] = await Promise.all([
+  const [models, providers, platform] = await Promise.all([
     checked(
       db
         .from("models")
@@ -515,7 +516,14 @@ export async function listAgentModels(orgId: string, agentId: string) {
         .eq("org_id", orgId)
         .eq("status", "active"),
     ),
+    // Only active platform catalogue entries execute (the gateway blocks the rest).
+    checked(db.from("platform_models").select("model_key,vendor,status").eq("status", "active")),
   ]);
+  const catalogue = new Map<string, string>(
+    (platform as any[])
+      .filter((p: any) => p.status === "active")
+      .map((p: any) => [String(p.model_key), String(p.vendor)]),
+  );
   const byId = new Map<string, any>(
     providers.filter((p: any) => p.org_id === orgId).map((p: any) => [p.id, p]),
   );
@@ -523,6 +531,8 @@ export async function listAgentModels(orgId: string, agentId: string) {
     const provider = byId.get(m.provider_id);
     if (!provider || m.status !== "active" || providerReadiness(provider.vendor) !== "CONFIGURED")
       return [];
+    const key = String(m.model_key);
+    if (catalogue.get(key) !== provider.vendor || key.split("/")[0] !== provider.vendor) return [];
     return [
       {
         modelKey: String(m.model_key),

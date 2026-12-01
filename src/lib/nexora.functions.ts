@@ -14,6 +14,7 @@ import { checkOrgEntitlement, requireOrgEntitlement } from "./nexora/entitlement
 import { CONTROL_PLANE_SELECT, type ControlPlaneModule } from "./nexora/control-plane-columns";
 import { AGENT_ADMIN_ROLES, canGrantCapability } from "./nexora/capability-grants";
 import { dbFailure } from "./nexora/db-errors";
+import { CONNECTION_SCOPE_KEYS } from "./nexora/connection-scopes";
 
 const GOV_ROLES = ["platform_admin", "org_admin", "governance_admin", "security_admin"];
 
@@ -1220,14 +1221,7 @@ export const manageAgentTools = createServerFn({ method: "POST" })
     return { saved: true };
   });
 
-const connectionScope = z.enum([
-  "requests:read",
-  "findings:read",
-  "policies:read",
-  "model:invoke",
-  "findings:resolve",
-  "audit:export",
-]);
+const connectionScope = z.enum(CONNECTION_SCOPE_KEYS);
 
 export const inspectAgentConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1256,7 +1250,7 @@ export const consentAgentConnection = createServerFn({ method: "POST" })
       .object({
         code: z.string().regex(/^[A-F0-9]{10}$/),
         allow: z.boolean(),
-        scopes: z.array(connectionScope).max(6),
+        scopes: z.array(connectionScope).max(CONNECTION_SCOPE_KEYS.length),
       })
       .parse(input),
   )
@@ -1283,7 +1277,7 @@ export const connectAgentDirect = createServerFn({ method: "POST" })
     z
       .object({
         name: z.string().trim().min(1).max(80),
-        scopes: z.array(connectionScope).min(1).max(6),
+        scopes: z.array(connectionScope).min(1).max(CONNECTION_SCOPE_KEYS.length),
       })
       .parse(input),
   )
@@ -1293,7 +1287,8 @@ export const connectAgentDirect = createServerFn({ method: "POST" })
       await import("./nexora/connections.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const scopes = [...new Set(data.scopes)];
-    const connection = await startAgentConnection(data.name, scopes);
+    // Console starts are rate-limited per signed-in user, not in one shared bucket.
+    const connection = await startAgentConnection(data.name, scopes, `user:${context.userId}`);
     const { error } = await (supabaseAdmin as any).rpc("nexora_consent_connection", {
       p_code: connection.user_code,
       p_org: ws.orgId,
