@@ -60,7 +60,7 @@ test("F14: CSP restricts scripts to self, the response nonce and the Paddle CDN"
   );
   assert.match(
     html.headers.get("content-security-policy"),
-    new RegExp(`'nonce-${nonce.replace(/[+/=]/g, "\\$&")}'`),
+    new RegExp(`'nonce-${nonce.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'`),
   );
   // The static error page needs no inline script or handler.
   const { renderErrorPage } = await import("../src/lib/error-page.ts");
