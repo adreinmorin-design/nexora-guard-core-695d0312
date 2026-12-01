@@ -1024,8 +1024,17 @@ test("F7: the provider adapters mark pre-fetch refusals as not dispatched", asyn
 test("F1 follow-up: /v1/models lists only active platform catalogue models of the provider's vendor", async () => {
   const org = "00000000-0000-4000-8000-00000000f1a1";
   const agent = "00000000-0000-4000-8000-00000000f1a2";
-  const saved = process.env.OPENAI_API_KEY;
+  // Isolate provider configuration: inherited base URLs or allowlists would
+  // change providerReadiness() and with it the listing.
+  const envKeys = Object.keys(process.env).filter((k) =>
+    /^(OPENAI_|GOOGLE_AI_|GEMINI_|ANTHROPIC_|NEXORA_.*(_API_KEY|_BASE_URL)$|PROVIDER_ALLOWED_ORIGINS$)/.test(
+      k,
+    ),
+  );
+  const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  for (const k of envKeys) delete process.env[k];
   process.env.OPENAI_API_KEY = "test-key";
+  process.env.GOOGLE_AI_API_KEY = "test-key";
   try {
     const tables = {
       agents: [
@@ -1051,13 +1060,24 @@ test("F1 follow-up: /v1/models lists only active platform catalogue models of th
           provider_id: "p",
           status: "active",
         },
+        // Catalogued Google model on a provider row using the "gemini" alias: listed.
+        {
+          org_id: org,
+          model_key: "google/gemini-flash-latest",
+          provider_id: "g",
+          status: "active",
+        },
       ],
       org_members: [{ org_id: org, user_id: "u", role: "org_admin" }],
-      providers: [{ id: "p", org_id: org, vendor: "openai", status: "active" }],
+      providers: [
+        { id: "p", org_id: org, vendor: "openai", status: "active" },
+        { id: "g", org_id: org, vendor: "gemini", status: "active" },
+      ],
       platform_models: [
         { model_key: "openai/gpt-4.1", vendor: "openai", status: "active" },
         { model_key: "openai/gpt-3.5", vendor: "openai", status: "retired" },
         { model_key: "anthropic/claude-haiku-5-5", vendor: "anthropic", status: "active" },
+        { model_key: "google/gemini-flash-latest", vendor: "google", status: "active" },
       ],
     };
     globalThis.__nexoraTestSupabaseAdmin = fakeDb(tables, {});
@@ -1065,11 +1085,12 @@ test("F1 follow-up: /v1/models lists only active platform catalogue models of th
     const listed = await listAgentModels(org, agent);
     assert.deepEqual(
       listed.map((m) => m.modelKey),
-      ["openai/gpt-4.1"],
+      ["openai/gpt-4.1", "google/gemini-flash-latest"],
     );
   } finally {
-    if (saved === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = saved;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GOOGLE_AI_API_KEY;
+    Object.assign(process.env, saved);
     delete globalThis.__nexoraTestSupabaseAdmin;
   }
 });

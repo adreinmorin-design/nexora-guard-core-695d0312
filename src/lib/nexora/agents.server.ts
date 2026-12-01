@@ -3,6 +3,7 @@ import { checked, makeStore } from "./gateway.server";
 import { runGovernedRequest } from "./pipeline";
 import { executeProviderRequest, providerReadiness } from "../ai-gateway.server";
 import { agentBearer, hashCredential } from "./agent-credentials";
+import { canonicalVendor, modelKeyVendor } from "./vendors";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
@@ -532,7 +533,15 @@ export async function listAgentModels(orgId: string, agentId: string) {
     if (!provider || m.status !== "active" || providerReadiness(provider.vendor) !== "CONFIGURED")
       return [];
     const key = String(m.model_key);
-    if (catalogue.get(key) !== provider.vendor || key.split("/")[0] !== provider.vendor) return [];
+    // Same rule as the pipeline's dispatch check (canonical vendor names).
+    const keyVendor = modelKeyVendor(key);
+    const platformVendor = catalogue.get(key);
+    if (
+      platformVendor === undefined ||
+      keyVendor !== canonicalVendor(platformVendor) ||
+      keyVendor !== canonicalVendor(String(provider.vendor))
+    )
+      return [];
     return [
       {
         modelKey: String(m.model_key),
