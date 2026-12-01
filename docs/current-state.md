@@ -372,3 +372,7 @@ schema changes, subscription overrides or backend cutover were performed.
   newsletter drafts from `scripts/release-announcement.mjs`. It never commits and never posts to
   social sites, so it keeps working if `main` protection is enabled. See `docs/releasing.md`.
   Tests 16/16. **IMPLEMENTED**, not yet run on GitHub (**NOT_VERIFIED**).
+- `main` protection (2026-12-01): the owner created ruleset `main` (active, default branch). Read back
+  through the GitHub API: deletions and force pushes blocked, status check `validate` required, pull
+  request required with 0 approvals (single maintainer), repository admins and the Lovable app may
+  bypass so editor sync keeps working. **DEPLOYED**; enforcement not exercised (**NOT_VERIFIED**).
