@@ -14,7 +14,6 @@ to see the real console before changing navigation or visuals.
 | `E2E_EMAIL`    | repository secret   | Email of a dedicated audit account                        |
 | `E2E_PASSWORD` | repository secret   | Its password                                              |
 | `NEXORA_HOST`  | repository variable | Default target, for example `https://console.example.com` |
-| `host` (input) | workflow input      | Overrides `NEXORA_HOST` for one run                       |
 
 If either secret or the target is missing, the workflow ends with a notice and does nothing.
 The email is masked in logs; the password is never printed. The email is also masked in

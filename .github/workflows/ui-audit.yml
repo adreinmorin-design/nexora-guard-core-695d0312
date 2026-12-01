@@ -4,13 +4,11 @@ name: UI Audit
 # dedicated audit account, visits every navigation page, and uploads screenshots plus a report.
 # It only navigates: no buttons that change data are clicked and no form other than sign-in is
 # submitted. See docs/ui-audit.md.
+#
+# The target is only the repository variable NEXORA_HOST: the audit types the E2E credentials into
+# the target's sign-in page, so a dispatch input must never choose the host.
 on:
   workflow_dispatch:
-    inputs:
-      host:
-        description: "Target base URL or host (default: repo var NEXORA_HOST)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -32,7 +30,7 @@ jobs:
         env:
           E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
           E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
-          TARGET_HOST: ${{ inputs.host || vars.NEXORA_HOST }}
+          TARGET_HOST: ${{ vars.NEXORA_HOST }}
         run: |
           set -euo pipefail
           if [ -z "$E2E_EMAIL" ] || [ -z "$E2E_PASSWORD" ]; then
@@ -41,14 +39,15 @@ jobs:
             exit 0
           fi
           if [ -z "$TARGET_HOST" ]; then
-            echo "::notice::UI audit skipped: set the repository variable NEXORA_HOST or pass the host input."
+            echo "::notice::UI audit skipped: set the repository variable NEXORA_HOST."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "::add-mask::$E2E_EMAIL"
           base="${TARGET_HOST%/}"
           case "$base" in
-            http://*|https://*) ;;
+            https://*) ;;
+            http://*) echo "::error::NEXORA_HOST must use https."; exit 1 ;;
             *) base="https://$base" ;;
           esac
           echo "NEXORA_BASE_URL=$base" >> "$GITHUB_ENV"
