@@ -61,3 +61,35 @@ test("F4: capability grant and agent takeover rules mirror the database rules", 
   assert.equal(roleDominates(["org_admin"], ["platform_admin"]), false);
   assert.equal(roleDominates(["platform_admin"], ["platform_admin"]), true);
 });
+
+test("F13: database errors reach clients as fixed messages and are logged without their text", async () => {
+  const { dbFailure } = await import("../src/lib/nexora/db-errors.ts");
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(args);
+  try {
+    const raw = {
+      code: "23505",
+      message: 'duplicate key value violates unique constraint "org_members_pkey"',
+      details: "Key (user_id)=(alice@example.com) already exists.",
+    };
+    const error = dbFailure("Workspace setup failed. Please retry.", raw, "bootstrap.members");
+    assert.equal(error.message, "Workspace setup failed. Please retry.");
+    const text = JSON.stringify(logged);
+    assert.match(text, /23505/);
+    assert.match(text, /bootstrap\.members/);
+    assert.doesNotMatch(text, /duplicate key|org_members_pkey|alice@example\.com/);
+  } finally {
+    console.error = original;
+  }
+  // No server function returns a raw Supabase error message.
+  const { readFile } = await import("node:fs/promises");
+  for (const file of [
+    "../src/lib/nexora.functions.ts",
+    "../src/lib/email.functions.ts",
+    "../src/lib/failure-summary.functions.ts",
+  ]) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /new Error\([\w?.]*error\??\.message/, file);
+  }
+});

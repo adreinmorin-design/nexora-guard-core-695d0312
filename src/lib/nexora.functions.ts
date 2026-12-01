@@ -13,6 +13,7 @@ import { SEED_MODELS, SEED_POLICIES, SEED_PROVIDERS } from "./nexora/catalog";
 import { checkOrgEntitlement, requireOrgEntitlement } from "./nexora/entitlements.server";
 import { CONTROL_PLANE_SELECT, type ControlPlaneModule } from "./nexora/control-plane-columns";
 import { AGENT_ADMIN_ROLES, canGrantCapability } from "./nexora/capability-grants";
+import { dbFailure } from "./nexora/db-errors";
 
 const GOV_ROLES = ["platform_admin", "org_admin", "governance_admin", "security_admin"];
 
@@ -84,14 +85,20 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
     const profile = await context.supabase
       .from("profiles")
       .upsert({ id: context.userId, email }, { onConflict: "id" });
-    if (profile.error) throw new Error(profile.error.message);
+    if (profile.error)
+      throw dbFailure(
+        "Your profile could not be saved. Please retry.",
+        profile.error,
+        "profile.upsert",
+      );
 
     const existing = await context.supabase
       .from("org_members")
       .select("org_id")
       .eq("user_id", context.userId)
       .limit(1);
-    if (existing.error) throw new Error(existing.error.message);
+    if (existing.error)
+      throw dbFailure("Workspace could not be loaded.", existing.error, "membership.read");
 
     if (existing.data && existing.data.length > 0) {
       const ws = await resolveWorkspace(context);
@@ -116,7 +123,7 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
       .single();
 
     if (org.error || !org.data) {
-      throw new Error(org.error?.message ?? "Organization could not be created.");
+      throw dbFailure("Organization could not be created.", org.error, "organization.insert");
     }
     const orgId = org.data.id as string;
 
@@ -128,13 +135,23 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
           role,
         })),
       );
-      if (membership.error) throw new Error(membership.error.message);
+      if (membership.error)
+        throw dbFailure(
+          "Workspace setup failed. Please retry.",
+          membership.error,
+          "bootstrap.members",
+        );
 
       const providers = await db
         .from("providers")
         .insert(SEED_PROVIDERS.map((p) => ({ ...p, org_id: orgId })))
         .select("id, vendor");
-      if (providers.error) throw new Error(providers.error.message);
+      if (providers.error)
+        throw dbFailure(
+          "Workspace setup failed. Please retry.",
+          providers.error,
+          "bootstrap.providers",
+        );
 
       const byVendor = new Map<string, string>(
         (providers.data as Array<{ id: string; vendor: string }>).map((p) => [p.vendor, p.id]),
@@ -153,7 +170,8 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
           status: m.status,
         })),
       );
-      if (models.error) throw new Error(models.error.message);
+      if (models.error)
+        throw dbFailure("Workspace setup failed. Please retry.", models.error, "bootstrap.models");
 
       const policies = await db
         .from("policies")
@@ -170,7 +188,12 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
           })),
         )
         .select("id, name, action, priority, conditions, version");
-      if (policies.error) throw new Error(policies.error.message);
+      if (policies.error)
+        throw dbFailure(
+          "Workspace setup failed. Please retry.",
+          policies.error,
+          "bootstrap.policies",
+        );
 
       if (policies.data?.length) {
         const policyVersions = await db.from("policy_versions").insert(
@@ -183,7 +206,12 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
             created_by: context.userId,
           })),
         );
-        if (policyVersions.error) throw new Error(policyVersions.error.message);
+        if (policyVersions.error)
+          throw dbFailure(
+            "Workspace setup failed. Please retry.",
+            policyVersions.error,
+            "bootstrap.policy_versions",
+          );
       }
 
       const budget = await db.from("budgets").insert({
@@ -194,7 +222,8 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
         limit_usd: 250,
         action_on_exceed: "REQUIRE_APPROVAL",
       });
-      if (budget.error) throw new Error(budget.error.message);
+      if (budget.error)
+        throw dbFailure("Workspace setup failed. Please retry.", budget.error, "bootstrap.budget");
 
       await writeAudit(context, orgId, {
         action: "organization.provisioned",
@@ -219,7 +248,9 @@ export const ensureWorkspace = createServerFn({ method: "POST" })
         .eq("id", orgId)
         .eq("created_by", context.userId);
       if (cleanup.error) {
-        console.error("[NEXORA] Failed to clean up incomplete workspace", cleanup.error);
+        console.error("[NEXORA] Failed to clean up incomplete workspace", {
+          code: typeof cleanup.error.code === "string" ? cleanup.error.code : null,
+        });
       }
       throw error;
     }
@@ -346,7 +377,7 @@ export const listRequests = createServerFn({ method: "POST" })
         input?.actor as RequestActorFilter | undefined,
       );
       const { data, error } = await query.order("created_at", { ascending: false }).limit(100);
-      if (error) throw new Error(error.message);
+      if (error) throw dbFailure("Requests could not be loaded.", error, "requests.list");
       return data ?? [];
     },
   );
