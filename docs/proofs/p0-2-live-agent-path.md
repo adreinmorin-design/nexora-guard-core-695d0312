@@ -6,8 +6,9 @@ governance-audit evidence. It also proves the deny paths around it.
 
 ## Run
 
-GitHub → Actions → **Live Agent Proof** → Run workflow (defaults: repository variable
-`NEXORA_HOST`, model `google/gemini-flash-lite-latest`). Needs the `E2E_EMAIL` and
+GitHub → Actions → **Live Agent Proof** → Run workflow. It targets only the repository variable
+`NEXORA_HOST` (no host input, so E2E credentials never go to another origin); model defaults to
+`google/gemini-flash-lite-latest`. Needs the `E2E_EMAIL` and
 `E2E_PASSWORD` repository secrets. One small provider call is billed to the E2E organization's
 trial; the agent it creates is disconnected at the end.
 

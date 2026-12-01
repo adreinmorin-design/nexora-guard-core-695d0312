@@ -10,10 +10,6 @@ name: Live Agent Proof
 on:
   workflow_dispatch:
     inputs:
-      host:
-        description: "Target base URL or host (default: repo var NEXORA_HOST)"
-        required: false
-        default: ""
       model:
         description: "Catalogue model key for the governed request"
         required: false
@@ -38,17 +34,20 @@ jobs:
         env:
           E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
           E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
-          TARGET_HOST: ${{ inputs.host || vars.NEXORA_HOST }}
+          # Only the repository variable: E2E credentials are typed into the target's
+          # sign-in page, so a dispatch input must never choose the host.
+          TARGET_HOST: ${{ vars.NEXORA_HOST }}
         run: |
           set -euo pipefail
           if [ -z "$E2E_EMAIL" ] || [ -z "$E2E_PASSWORD" ] || [ -z "$TARGET_HOST" ]; then
-            echo "::error::E2E_EMAIL, E2E_PASSWORD and a host (input or NEXORA_HOST) are required."
+            echo "::error::E2E_EMAIL, E2E_PASSWORD and the repository variable NEXORA_HOST are required."
             exit 1
           fi
           echo "::add-mask::$E2E_EMAIL"
           base="${TARGET_HOST%/}"
           case "$base" in
-            http://*|https://*) ;;
+            https://*) ;;
+            http://*) echo "::error::NEXORA_HOST must use https."; exit 1 ;;
             *) base="https://$base" ;;
           esac
           echo "NEXORA_BASE_URL=$base" >> "$GITHUB_ENV"
