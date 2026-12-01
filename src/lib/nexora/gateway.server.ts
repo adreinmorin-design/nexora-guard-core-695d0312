@@ -127,6 +127,10 @@ export function makeStore(context: any, orgId: string): GatewayStore {
       scoped(id);
       await checked(admin.rpc("nexora_settle", { p_org: id, p_key: key }));
     },
+    async release(id, key) {
+      scoped(id);
+      await checked(admin.rpc("nexora_release_reservation", { p_org: id, p_key: key }));
+    },
   };
 }
 

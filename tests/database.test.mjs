@@ -1969,3 +1969,52 @@ test("F5: a direct PostgREST policy edit is refused; content changes always bump
     await db.close();
   }
 });
+
+test("F7: nexora_release_reservation frees a never-dispatched hold at zero and keeps replay protection", async () => {
+  const db = await migratedDb();
+  try {
+    const owner = "00000000-0000-4000-8000-00000000f7a1";
+    const org = "00000000-0000-4000-8000-00000000f7a2";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'f7','f7',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO budgets(org_id,name,scope,period,limit_usd,action_on_exceed,status) VALUES($1,'b','organization','monthly',1,'BLOCK','active')",
+      [org],
+    );
+    assert.equal((await reserveOn(db, org, "k1", 0.9)).admitted, true);
+    // Held funds block the next call until the hold is resolved.
+    assert.equal((await reserveOn(db, org, "k2", 0.5)).admitted, false);
+    await db.query(
+      "INSERT INTO requests(org_id,decision,idempotency_key,cost_usd,status) VALUES($1,'LOG','k1',0,'provider_error')",
+      [org],
+    );
+    // nexora_settle refuses provider_error by design (ambiguous spend).
+    await assert.rejects(db.query("SELECT nexora_settle($1,'k1')", [org]), /terminal result/);
+    await db.query("SELECT nexora_release_reservation($1,'k1')", [org]);
+    const row = await db.query(
+      "SELECT settled, reserved_usd::float8 AS r FROM gateway_reservations WHERE org_id=$1 AND idempotency_key='k1'",
+      [org],
+    );
+    assert.deepEqual(row.rows, [{ settled: true, r: 0 }]);
+    assert.equal((await reserveOn(db, org, "k2", 0.5)).admitted, true);
+    // The key still cannot be replayed.
+    assert.equal((await reserveOn(db, org, "k1", 0.1)).admitted, false);
+    // A request with recorded cost is never released.
+    await db.query(
+      "INSERT INTO requests(org_id,decision,idempotency_key,cost_usd,status) VALUES($1,'LOG','k2',0.2,'completed')",
+      [org],
+    );
+    await assert.rejects(
+      db.query("SELECT nexora_release_reservation($1,'k2')", [org]),
+      /recorded cost/,
+    );
+    const priv = await db.query(
+      "SELECT has_function_privilege('authenticated','public.nexora_release_reservation(uuid,text)','EXECUTE') AS a, has_function_privilege('anon','public.nexora_release_reservation(uuid,text)','EXECUTE') AS n",
+    );
+    assert.deepEqual(priv.rows[0], { a: false, n: false });
+  } finally {
+    await db.close();
+  }
+});

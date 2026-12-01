@@ -11,6 +11,7 @@ function fixture(overrides = {}) {
     audits = [],
     reserveCalls = [],
     settleCalls = [],
+    releaseCalls = [],
     reservations = new Set();
   let settled = 0;
   const store = {
@@ -52,6 +53,9 @@ function fixture(overrides = {}) {
       settleCalls.push({ orgId, key });
       settled++;
     },
+    release: async (orgId, key) => {
+      releaseCalls.push({ orgId, key });
+    },
     ...overrides,
   };
   const execute = async (_, prompt) => {
@@ -74,6 +78,7 @@ function fixture(overrides = {}) {
     audits,
     reserveCalls,
     settleCalls,
+    releaseCalls,
     get settled() {
       return settled;
     },
@@ -520,6 +525,7 @@ test("response inspection that throws withholds the output", async () => {
   assert.equal(r.status, "provider_error");
   assert.equal(f.rows.at(-1).response_preview, null);
   assert.equal(f.settled, 0, "ambiguous post-dispatch failure keeps its reservation");
+  assert.equal(f.releaseCalls.length, 0, "ambiguous post-dispatch failure is never released");
 });
 
 test("PRE_RESPONSE evidence failure withholds the provider output", async () => {
@@ -894,4 +900,123 @@ test("F1: makeStore resolves platform prices from platform_models and ignores or
     output_cost_per_1k: 0.008,
   });
   assert.equal((await store.getModel(org, "openai/o1-pro")).platform, null);
+});
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F7: pre-dispatch validation before reservation;
+// a reservation is never left behind by a call that never left the gateway.
+// ---------------------------------------------------------------------------
+const redactPolicy = {
+  ...policy("REDACT"),
+  conditions: [{ field: "detection_category", op: "in", value: ["email"] }],
+};
+
+async function withFetchSpy(env, fn) {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(env))
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  const savedFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (...args) => {
+    fetchCalls.push(args);
+    throw new Error("network must not be reached");
+  };
+  try {
+    return await fn(fetchCalls);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [k, v] of Object.entries(saved))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
+}
+
+test("F7: a REDACT that grows the prompt past the limit is BLOCKed before reservation", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  await withFetchSpy(
+    { OPENAI_API_KEY: "sk-dummy-not-used", OPENAI_BASE_URL: undefined },
+    async (fetchCalls) => {
+      const f = fixture({ listPolicies: async () => [redactPolicy] });
+      const prompt = "a@b.cc ".repeat(2857); // 19,999 chars; redaction makes it longer
+      assert.ok(prompt.length < 20000);
+      const r = await f.run({ prompt, execute: executeProviderRequest });
+      assert.equal(r.decision, "BLOCK");
+      assert.match(r.reason, /input limit after redaction/);
+      assert.equal(f.reserveCalls.length, 0, "no reservation");
+      assert.equal(fetchCalls.length, 0, "provider never contacted");
+      assert.equal(f.settled, 0);
+      assert.equal(f.releaseCalls.length, 0);
+    },
+  );
+});
+
+test("F7: an adapter refusal before fetch releases the reservation", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  await withFetchSpy(
+    { OPENAI_API_KEY: undefined, OPEN_AI_PLATFORM_API_KEY: undefined },
+    async (fetchCalls) => {
+      // The store says CONFIGURED, but the adapter has no key at dispatch time.
+      const f = fixture();
+      const r = await f.run({ execute: executeProviderRequest });
+      assert.equal(r.status, "provider_error");
+      assert.equal(fetchCalls.length, 0, "provider never contacted");
+      assert.equal(f.reserveCalls.length, 1);
+      assert.equal(f.settled, 0);
+      assert.deepEqual(
+        f.releaseCalls.map((c) => c.key),
+        f.reserveCalls.map((c) => c.key),
+        "the reservation is released, not left behind",
+      );
+    },
+  );
+});
+
+test("F7: a refused executor error (dispatched=false) releases; an ambiguous one keeps", async () => {
+  const refused = fixture();
+  await refused.run({
+    execute: async () => {
+      throw ProviderError.beforeDispatch(413, "Prompt exceeds the gateway input limit.");
+    },
+  });
+  assert.equal(refused.releaseCalls.length, 1);
+  assert.equal(refused.settled, 0);
+
+  const ambiguous = fixture();
+  await ambiguous.run({
+    execute: async () => {
+      throw new ProviderError(504, "Provider request timed out after 30s.");
+    },
+  });
+  assert.equal(ambiguous.releaseCalls.length, 0, "a possibly billed call keeps its hold");
+  assert.equal(ambiguous.settled, 0);
+});
+
+test("F7: an audit outage after reservation releases the hold and never dispatches", async () => {
+  let n = 0;
+  const f = fixture({
+    insertAudit: async (row) => {
+      if (row.action === "gateway.dispatch" && ++n === 1) throw new Error("audit down");
+    },
+  });
+  await assert.rejects(f.run());
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.reserveCalls.length, 1);
+  assert.equal(f.releaseCalls.length, 1);
+});
+
+test("F7: the provider adapters mark pre-fetch refusals as not dispatched", async () => {
+  const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+  await withFetchSpy(
+    { OPENAI_API_KEY: "sk-dummy-not-used", OPENAI_BASE_URL: undefined },
+    async (fetchCalls) => {
+      await assert.rejects(executeProviderRequest("openai/gpt-4.1", "x".repeat(20001)), (error) => {
+        assert.equal(error.name, "ProviderError");
+        assert.equal(error.status, 413);
+        assert.equal(error.dispatched, false);
+        return true;
+      });
+      assert.equal(fetchCalls.length, 0);
+    },
+  );
 });

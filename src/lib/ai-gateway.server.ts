@@ -26,11 +26,25 @@ export type ProviderResult = {
 export class ProviderError extends Error {
   status: number;
   providerRequestId: string | null;
+  /**
+   * False only when the adapter refused before any network request was made,
+   * so the call provably cost nothing upstream and its budget hold can be
+   * released. Anything else is treated as possibly billed.
+   */
+  dispatched: boolean;
   constructor(status: number, message: string, providerRequestId: unknown = null) {
     super(message);
     this.status = status;
     this.providerRequestId = validateProviderIdentifier(providerRequestId);
+    this.dispatched = true;
     this.name = "ProviderError";
+  }
+
+  /** An adapter refusal raised before fetch (configuration or input validation). */
+  static beforeDispatch(status: number, message: string): ProviderError {
+    const error = new ProviderError(status, message);
+    error.dispatched = false;
+    return error;
   }
 }
 
@@ -110,7 +124,7 @@ export function validateProviderBaseUrl(raw: string, vendor: string): string {
   try {
     url = new URL(raw);
   } catch {
-    throw new ProviderError(503, `${vendor} provider endpoint is invalid.`);
+    throw ProviderError.beforeDispatch(503, `${vendor} provider endpoint is invalid.`);
   }
   const hostname = url.hostname.toLowerCase();
   const defaultOrigin = DEFAULT_PROVIDER_BASES[vendor]
@@ -128,7 +142,10 @@ export function validateProviderBaseUrl(raw: string, vendor: string): string {
     /(?:^|\.)(?:localhost|local|internal|test|invalid)$/.test(hostname) ||
     (url.origin !== defaultOrigin && !allowed.has(url.origin))
   ) {
-    throw new ProviderError(503, `${vendor} provider endpoint is not in PROVIDER_ALLOWED_ORIGINS.`);
+    throw ProviderError.beforeDispatch(
+      503,
+      `${vendor} provider endpoint is not in PROVIDER_ALLOWED_ORIGINS.`,
+    );
   }
   return url.toString().replace(/\/$/, "");
 }
@@ -273,12 +290,12 @@ async function requestJson(
 
 function validatePrompt(prompt: string) {
   if (prompt.length > MAX_INPUT_CHARS)
-    throw new ProviderError(413, "Prompt exceeds the gateway input limit.");
+    throw ProviderError.beforeDispatch(413, "Prompt exceeds the gateway input limit.");
 }
 
 async function runOpenAI(model: string, prompt: string): Promise<ProviderResult> {
   const key = providerKey("openai");
-  if (!key) throw new ProviderError(503, "OpenAI provider is NOT_CONFIGURED.");
+  if (!key) throw ProviderError.beforeDispatch(503, "OpenAI provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
   const base = providerBaseUrl("openai")!;
@@ -314,7 +331,7 @@ async function runOpenAI(model: string, prompt: string): Promise<ProviderResult>
 
 async function runAnthropic(model: string, prompt: string): Promise<ProviderResult> {
   const key = providerKey("anthropic");
-  if (!key) throw new ProviderError(503, "Anthropic provider is NOT_CONFIGURED.");
+  if (!key) throw ProviderError.beforeDispatch(503, "Anthropic provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
   const { json, latencyMs, providerRequestId } = await requestJson(
@@ -347,7 +364,7 @@ async function runAnthropic(model: string, prompt: string): Promise<ProviderResu
 
 async function runGoogle(model: string, prompt: string): Promise<ProviderResult> {
   const key = providerKey("google");
-  if (!key) throw new ProviderError(503, "Google provider is NOT_CONFIGURED.");
+  if (!key) throw ProviderError.beforeDispatch(503, "Google provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
   const modelName = encodeURIComponent(toUpstreamModel(model));
@@ -382,7 +399,8 @@ async function runOpenAiCompatible(
 ): Promise<ProviderResult> {
   const key = providerKey(vendor);
   const base = providerBaseUrl(vendor);
-  if (!key || !base) throw new ProviderError(503, `${vendor} provider is NOT_CONFIGURED.`);
+  if (!key || !base)
+    throw ProviderError.beforeDispatch(503, `${vendor} provider is NOT_CONFIGURED.`);
   validatePrompt(prompt);
   const started = Date.now();
   const url = endpoint(base, "/chat/completions");
