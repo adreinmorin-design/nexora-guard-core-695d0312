@@ -925,3 +925,79 @@ test("api/mcp: capabilities of another agent in another org are not exposed", as
     ctx.restore();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Security audit 2026-12-01 F3: tool data is inspected in every key and scalar.
+// ---------------------------------------------------------------------------
+const policyFor = (id, priority, action, categories) => ({
+  ...LOG_POLICY,
+  id,
+  name: id,
+  priority,
+  action,
+  conditions: [{ field: "detection_category", op: "in", value: categories }],
+});
+const BLOCK_RESTRICTED = policyFor("00000000-0000-4000-8000-0000000000e2", 10, "BLOCK", [
+  "credit_card",
+  "ssn",
+  "api_key",
+]);
+const REDACT_CONTACT = policyFor("00000000-0000-4000-8000-0000000000e3", 20, "REDACT", ["email"]);
+
+test("F3: numbers and object keys are inspected; card numbers and secrets in keys are caught", async () => {
+  const { toolDecision } = await import("../src/lib/nexora/tool-policy.ts");
+  const policies = [BLOCK_RESTRICTED, REDACT_CONTACT, LOG_POLICY];
+  for (const args of [
+    { card: 4111111111111111 },
+    { "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789": "x" },
+    { "078-05-1120": true },
+    { nested: [{ "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789": 1 }] },
+  ]) {
+    const r = toolDecision(policies, args, "srv.tool", "request");
+    assert.equal(r.decision.action, "BLOCK", JSON.stringify(args));
+    assert.doesNotMatch(JSON.stringify(r.sanitized), /4111111111111111|sk-proj-|078-05-1120/);
+  }
+  // Benign numbers and booleans stay as they are.
+  const benign = toolDecision(policies, { a: 1, b: true, c: [1, 2, 3] }, "srv.tool", "request");
+  assert.equal(benign.decision.action, "LOG");
+  assert.deepEqual(benign.sanitized, { a: 1, b: true, c: [1, 2, 3] });
+  // Responses get the same treatment.
+  const response = toolDecision(policies, { card: 4111111111111111 }, "srv.tool", "response");
+  assert.equal(response.decision.action, "BLOCK");
+});
+
+test("F3: a numeric card argument is BLOCKed with zero remote fetches", async () => {
+  await withSetup(
+    { data: { policies: [BLOCK_RESTRICTED, LOG_POLICY] } },
+    async ({ db, server }) => {
+      const result = await call({ arguments: { card: 4111111111111111 } });
+      assert.equal(result.status, "blocked");
+      assert.equal(server.calls.length, 0, "remote MCP server never contacted");
+      assert.ok(denyRecorded(db));
+    },
+  );
+});
+
+test("F3: a secret used as an object key is BLOCKed with zero remote fetches", async () => {
+  await withSetup({ data: { policies: [BLOCK_RESTRICTED, LOG_POLICY] } }, async ({ server }) => {
+    const result = await call({
+      arguments: { "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789": "x" },
+    });
+    assert.equal(result.status, "blocked");
+    assert.equal(server.calls.length, 0, "remote MCP server never contacted");
+  });
+});
+
+test("F3: REDACT rewrites keys before the remote tools/call; the raw value never leaves", async () => {
+  await withSetup({ data: { policies: [REDACT_CONTACT, LOG_POLICY] } }, async ({ server }) => {
+    const result = await call({ arguments: { "alice@example.com": "notes", count: 2 } });
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    const toolCalls = server.toolCalls();
+    assert.equal(toolCalls.length, 1);
+    assert.deepEqual(toolCalls[0].message.params.arguments, {
+      "[REDACTED:EMAIL]": "notes",
+      count: 2,
+    });
+    assert.equal(JSON.stringify(server.calls.map((c) => c.message)).includes("alice@"), false);
+  });
+});
