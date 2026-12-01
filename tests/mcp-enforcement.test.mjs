@@ -1001,3 +1001,17 @@ test("F3: REDACT rewrites keys before the remote tools/call; the raw value never
     assert.equal(JSON.stringify(server.calls.map((c) => c.message)).includes("alice@"), false);
   });
 });
+
+test("F3 follow-up: a REDACTed payload keeps an own __proto__ key as data, never as a prototype", async () => {
+  const { toolDecision } = await import("../src/lib/nexora/tool-policy.ts");
+  const args = JSON.parse('{"__proto__":{"polluted":true},"contact":"alice@example.com"}');
+  const r = toolDecision([REDACT_CONTACT, LOG_POLICY], args, "srv.tool", "request");
+  assert.equal(r.decision.action, "REDACT");
+  assert.ok(Object.prototype.hasOwnProperty.call(r.sanitized, "__proto__"), "argument kept");
+  assert.equal(Object.getPrototypeOf(r.sanitized), Object.prototype, "prototype unchanged");
+  assert.equal(r.sanitized.polluted, undefined);
+  assert.equal(
+    JSON.stringify(r.sanitized),
+    '{"__proto__":{"polluted":true},"contact":"[REDACTED:EMAIL]"}',
+  );
+});

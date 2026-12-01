@@ -8,6 +8,11 @@ export const CONNECTION_SCOPES = {
   "inventory:write": "Upload the AI apps and local runtimes found on this device",
 } as const;
 export type ConnectionScope = keyof typeof CONNECTION_SCOPES;
+/** Every scope, in declaration order: the single list server validators use. */
+export const CONNECTION_SCOPE_KEYS = Object.keys(CONNECTION_SCOPES) as [
+  ConnectionScope,
+  ...ConnectionScope[],
+];
 export const DEFAULT_CONNECTION_SCOPES: ConnectionScope[] = [
   "requests:read",
   "findings:read",

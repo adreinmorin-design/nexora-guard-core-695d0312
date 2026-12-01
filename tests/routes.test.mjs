@@ -736,3 +736,56 @@ test("F1: a model outside the platform catalogue is never offered as executable"
   assert.equal(isExecutableModel("active", "active", "CONFIGURED", true), true);
   assert.equal(isExecutableModel("active", "active", "CONFIGURED", false), false);
 });
+
+test("F11 follow-up: server scope validation, the shared scope list and the database agree", async () => {
+  const { CONNECTION_SCOPE_KEYS, CONNECTION_SCOPES } =
+    await import("../src/lib/nexora/connection-scopes.ts");
+  const { readFile } = await import("node:fs/promises");
+  assert.deepEqual(CONNECTION_SCOPE_KEYS, Object.keys(CONNECTION_SCOPES));
+  assert.ok(CONNECTION_SCOPE_KEYS.includes("inventory:write"));
+  const fns = await readFile("src/lib/nexora.functions.ts", "utf8");
+  assert.match(fns, /const connectionScope = z\.enum\(CONNECTION_SCOPE_KEYS\);/);
+  assert.doesNotMatch(
+    fns,
+    /z\.array\(connectionScope\)[^\n]*\.max\(\d+\)/,
+    "no hard-coded scope count",
+  );
+  const sql = await readFile(
+    "supabase/migrations/20261201000700_inventory_write_capability.sql",
+    "utf8",
+  );
+  const start = sql.slice(sql.indexOf("FUNCTION public.nexora_start_connection"));
+  const allowed = start
+    .match(/p_scopes <@ ARRAY\[([^\]]+)\]/)[1]
+    .match(/'([^']+)'/g)
+    .map((s) => s.slice(1, -1));
+  assert.deepEqual([...allowed].sort(), [...CONNECTION_SCOPE_KEYS].sort());
+  assert.match(
+    start,
+    new RegExp(`cardinality\\(p_scopes\\) NOT BETWEEN 1 AND ${CONNECTION_SCOPE_KEYS.length}`),
+  );
+});
+
+test("F8 follow-up: console connection starts are rate-limited per signed-in user", async () => {
+  const calls = [];
+  globalThis.__nexoraTestSupabaseAdmin = {
+    async rpc(fn, args) {
+      calls.push({ fn, args });
+      return { data: null, error: null };
+    },
+  };
+  try {
+    const { startAgentConnection } = await import("../src/lib/nexora/connections.server.ts");
+    await startAgentConnection("a", ["requests:read"], "user:00000000-0000-4000-8000-0000000000u1");
+    await startAgentConnection("b", ["requests:read"], "user:00000000-0000-4000-8000-0000000000u2");
+    await startAgentConnection("c", ["requests:read"], null);
+    const [u1, u2, none] = calls.map((c) => c.args.p_source);
+    assert.notEqual(u1, u2, "different users, different buckets");
+    assert.notEqual(u1, none, "a console start is not in the unattributed bucket");
+    const { readFile } = await import("node:fs/promises");
+    const fns = await readFile("src/lib/nexora.functions.ts", "utf8");
+    assert.match(fns, /startAgentConnection\(data\.name, scopes, `user:\$\{context\.userId\}`\)/);
+  } finally {
+    delete globalThis.__nexoraTestSupabaseAdmin;
+  }
+});

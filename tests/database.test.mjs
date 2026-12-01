@@ -2182,3 +2182,64 @@ test("F11: inventory:write is backfilled for agents that already report inventor
     await db.close();
   }
 });
+
+test("F11: inventory:write is also backfilled for connectors whose earlier reports were empty", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email varchar(255));
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT null::uuid $$;
+      CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+    `);
+    const names = (await readdir("supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
+    const target = "20261201000800_inventory_write_backfill_empty_reports.sql";
+    for (const name of names.filter((n) => n < target))
+      await db.exec(await readFile("supabase/migrations/" + name, "utf8"));
+    const owner = "00000000-0000-4000-8000-0000000012a1";
+    const org = "00000000-0000-4000-8000-0000000012a2";
+    const empty = "00000000-0000-4000-8000-0000000012a3";
+    const failed = "00000000-0000-4000-8000-0000000012a4";
+    const never = "00000000-0000-4000-8000-0000000012a5";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'e','e',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES($1,$4,'a','a',$5,'active'),($2,$4,'b','b',$5,'active'),($3,$4,'c','c',$5,'active')",
+      [empty, failed, never, org, owner],
+    );
+    // An empty report writes no inventory row but records a successful audit event.
+    for (const [agent, result] of [
+      [empty, "success"],
+      [failed, "failure"],
+    ])
+      await db.query(
+        "INSERT INTO audit_events(org_id,actor_type,action,resource,result,metadata) VALUES($1,'agent','device.ai_inventory_reported','device_ai_inventory',$2,jsonb_build_object('agentId',$3::text,'observationCount',0))",
+        [org, result, agent],
+      );
+    const sql = await readFile("supabase/migrations/" + target, "utf8");
+    // Before this migration the empty reporter has no inventory:write.
+    const before = await db.query(
+      "SELECT count(*)::int AS n FROM agent_capabilities WHERE capability='inventory:write'",
+    );
+    assert.equal(before.rows[0].n, 0);
+    await db.exec(sql);
+    await db.exec(sql); // idempotent replay
+    const caps = await db.query(
+      "SELECT agent_id, granted_by FROM agent_capabilities WHERE capability='inventory:write'",
+    );
+    assert.deepEqual(caps.rows, [{ agent_id: empty, granted_by: owner }]);
+    const audited = await db.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE action='agent.capability_backfilled'",
+    );
+    assert.equal(audited.rows[0].n, 1);
+  } finally {
+    await db.close();
+  }
+});
