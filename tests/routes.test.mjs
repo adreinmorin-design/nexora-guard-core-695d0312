@@ -657,3 +657,31 @@ test("F8: /api/agent/connect sends a salted per-source hash, never the raw IP", 
     await connectionSourceHash("198.51.100.7", new Date("2026-01-02T00:00:00Z")),
   );
 });
+
+test("F9: workspace resolution is deterministic for multi-org users", async () => {
+  const { pickWorkspaceOrg } = await import("../src/lib/nexora/request-views.ts");
+  const a = "00000000-0000-4000-8000-00000000000a";
+  const b = "00000000-0000-4000-8000-00000000000b";
+  const rows = [
+    { org_id: b, role: "viewer", created_at: "2026-11-02T00:00:00Z" },
+    { org_id: a, role: "org_admin", created_at: "2026-11-01T00:00:00Z" },
+    { org_id: b, role: "developer", created_at: "2026-11-03T00:00:00Z" },
+  ];
+  assert.equal(pickWorkspaceOrg(rows), a);
+  assert.equal(pickWorkspaceOrg([...rows].reverse()), a, "row order does not matter");
+  assert.equal(
+    pickWorkspaceOrg([
+      { org_id: b, created_at: "2026-11-01T00:00:00Z" },
+      { org_id: a, created_at: "2026-11-01T00:00:00Z" },
+    ]),
+    a,
+    "ties break on org_id",
+  );
+  assert.equal(pickWorkspaceOrg([{ org_id: b, created_at: null }]), b, "single org unchanged");
+  assert.equal(pickWorkspaceOrg([]), null);
+  const source = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../src/lib/nexora.functions.ts", import.meta.url), "utf8");
+  assert.match(source, /const orgId = pickWorkspaceOrg\(/);
+  assert.doesNotMatch(source, /const orgId = data\[0\]\.org_id/);
+});

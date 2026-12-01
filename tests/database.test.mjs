@@ -2035,3 +2035,68 @@ test("F7: nexora_release_reservation frees a never-dispatched hold at zero and k
     await db.close();
   }
 });
+
+test("F9: an org admin cannot add another user to the organization through PostgREST", async () => {
+  const db = await migratedDb();
+  try {
+    const admin = "00000000-0000-4000-8000-00000000f9a1";
+    const platform = "00000000-0000-4000-8000-00000000f9a2";
+    const victim = "00000000-0000-4000-8000-00000000f9a3";
+    const founder = "00000000-0000-4000-8000-00000000f9a4";
+    const org = "00000000-0000-4000-8000-00000000f9a5";
+    const fresh = "00000000-0000-4000-8000-00000000f9a6";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3),($4)", [
+      admin,
+      platform,
+      victim,
+      founder,
+    ]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'m9','m9',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'platform_admin')",
+      [org, admin, platform],
+    );
+    for (const actor of [admin, platform]) {
+      await asAuthenticated(db, actor, async () => {
+        for (const role of ["viewer", "org_admin"])
+          await assert.rejects(
+            db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,$3)", [
+              org,
+              victim,
+              role,
+            ]),
+            /row-level security/,
+          );
+      });
+    }
+    const victimRows = await db.query(
+      "SELECT count(*)::int AS n FROM org_members WHERE user_id=$1",
+      [victim],
+    );
+    assert.equal(victimRows.rows[0].n, 0, "the victim was not added");
+    // Bootstrap of one's own new organization still works.
+    await asAuthenticated(db, founder, async () => {
+      await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'f9','f9',$2)", [
+        fresh,
+        founder,
+      ]);
+      const ok = await db.query(
+        "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin') RETURNING role",
+        [fresh, founder],
+      );
+      assert.deepEqual(ok.rows, [{ role: "org_admin" }]);
+      // ...but not a second, self-granted role once the org has a member.
+      await assert.rejects(
+        db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+          fresh,
+          victim,
+        ]),
+      );
+    });
+  } finally {
+    await db.close();
+  }
+});

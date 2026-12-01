@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   applyActorFilter,
   isExecutableModel,
+  pickWorkspaceOrg,
   type RequestActorFilter,
 } from "./nexora/request-views";
 
@@ -28,13 +29,14 @@ type Workspace = {
 async function resolveWorkspace(context: any): Promise<Workspace> {
   const { data, error } = await context.supabase
     .from("org_members")
-    .select("org_id, role, organizations(name)")
+    .select("org_id, role, created_at, organizations(name)")
     .eq("user_id", context.userId);
 
-  if (error) throw new Error(error.message);
+  if (error) throw new Error("Workspace could not be loaded.");
   if (!data || data.length === 0) throw new Error("NO_WORKSPACE");
 
-  const orgId = data[0].org_id as string;
+  // Deterministic across requests: the organization joined first.
+  const orgId = pickWorkspaceOrg(data as any[]) as string;
   const scoped = data.filter((row: any) => row.org_id === orgId);
   return {
     orgId,
