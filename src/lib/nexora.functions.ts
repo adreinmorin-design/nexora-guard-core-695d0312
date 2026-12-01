@@ -581,20 +581,28 @@ export const savePolicy = createServerFn({ method: "POST" })
       await requireOrgEntitlement(ws.orgId, "human_approvals");
     }
 
+    // Policies are written only here, with the service role, after the role
+    // check above: direct PostgREST writes are revoked (migration
+    // 20261201000300) so every change bumps the version and leaves a
+    // policy_versions snapshot and an audit event.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const db = supabaseAdmin as any;
     let policyId = data.id ?? null;
     let version = 1;
 
     if (policyId) {
-      const current = await context.supabase
+      const current = await db
         .from("policies")
         .select("version")
         .eq("id", policyId)
         .eq("org_id", ws.orgId)
         .single();
-      if (current.error) throw new Error("Policy not found in this organization.");
-      version = Number(current.data.version) + 1;
+      if (current.error || !current.data) throw new Error("Policy not found in this organization.");
+      const previous = Number(current.data.version);
+      version = previous + 1;
 
-      const updated = await context.supabase
+      // Optimistic concurrency: a concurrent edit must not reuse a version.
+      const updated = await db
         .from("policies")
         .update({
           name: data.name,
@@ -608,10 +616,13 @@ export const savePolicy = createServerFn({ method: "POST" })
           updated_at: new Date().toISOString(),
         })
         .eq("id", policyId)
-        .eq("org_id", ws.orgId);
-      if (updated.error) throw new Error(updated.error.message);
+        .eq("org_id", ws.orgId)
+        .eq("version", previous)
+        .select("id");
+      if (updated.error || !updated.data?.length)
+        throw new Error("Policy could not be saved. Reload and try again.");
     } else {
-      const created = await context.supabase
+      const created = await db
         .from("policies")
         .insert({
           org_id: ws.orgId,
@@ -626,12 +637,12 @@ export const savePolicy = createServerFn({ method: "POST" })
         })
         .select("id, version")
         .single();
-      if (created.error) throw new Error(created.error.message);
+      if (created.error || !created.data) throw new Error("Policy could not be saved.");
       policyId = created.data.id as string;
       version = Number(created.data.version);
     }
 
-    await context.supabase.from("policy_versions").insert({
+    const snapshot = await db.from("policy_versions").insert({
       org_id: ws.orgId,
       policy_id: policyId,
       version,
@@ -639,6 +650,7 @@ export const savePolicy = createServerFn({ method: "POST" })
       change_note: data.changeNote ?? (data.id ? "Policy updated" : "Policy created"),
       created_by: context.userId,
     });
+    if (snapshot.error) throw new Error("Policy version history could not be recorded.");
 
     await writeAudit(context, ws.orgId, {
       action: data.id ? "policy.updated" : "policy.created",

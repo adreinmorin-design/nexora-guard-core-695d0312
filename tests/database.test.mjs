@@ -863,7 +863,8 @@ test("RLS hardening: invites, stray grants, dead write policies, helper search_p
       member_delete: true,
       org_update: true,
       profile_update: true,
-      version_insert: true,
+      // F5 (20261201000300): policy history is written only by the server path.
+      version_insert: false,
     });
 
     // L4/L5: write policies without a matching grant are dropped.
@@ -1880,6 +1881,90 @@ test("F4: capability grants cannot exceed the granter's roles", async () => {
       ]),
       /Agent unavailable/,
     );
+  } finally {
+    await db.close();
+  }
+});
+
+test("F5: a direct PostgREST policy edit is refused; content changes always bump the version", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f5a1";
+    const owner = "00000000-0000-4000-8000-00000000f5a2";
+    const gov = "00000000-0000-4000-8000-00000000f5a3";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2)", [owner, gov]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'p5','p5',$2)", [
+      org,
+      owner,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'governance_admin')",
+      [org, owner, gov],
+    );
+    const policy = (
+      await db.query(
+        `INSERT INTO policies(org_id,created_by,name,priority,action,scope,status,conditions)
+         VALUES($1,$2,'Restricted Data Protection',10,'BLOCK','organization','active','[{"field":"detection_category","op":"in","value":["ssn","credit_card"]}]')
+         RETURNING id`,
+        [org, owner],
+      )
+    ).rows[0].id;
+    const counts = async () =>
+      (
+        await db.query(
+          "SELECT (SELECT count(*) FROM audit_events WHERE org_id=$1)::int AS audits, (SELECT count(*) FROM policy_versions WHERE org_id=$1)::int AS versions",
+          [org],
+        )
+      ).rows[0];
+    const before = await counts();
+
+    await asAuthenticated(db, gov, async () => {
+      // The audit PoC: BLOCK -> LOG with no version bump.
+      await assert.rejects(
+        db.query("UPDATE policies SET action='LOG', conditions='[]' WHERE id=$1", [policy]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("DELETE FROM policies WHERE id=$1", [policy]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO policies(org_id,created_by,name,action) VALUES($1,$2,'shadow','ALLOW')",
+          [org, gov],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO policy_versions(org_id,policy_id,version,snapshot,created_by) VALUES($1,$2,9,'{}',$3)",
+          [org, policy, gov],
+        ),
+        /permission denied/,
+      );
+      // Reads still work.
+      const visible = await db.query("SELECT action::text, version FROM policies WHERE id=$1", [
+        policy,
+      ]);
+      assert.deepEqual(visible.rows, [{ action: "BLOCK", version: 1 }]);
+    });
+    assert.deepEqual(await counts(), before);
+
+    // Even the service role cannot change content under an existing version.
+    await assert.rejects(
+      db.query("UPDATE policies SET action='LOG' WHERE id=$1", [policy]),
+      /require a new policy version/,
+    );
+    await assert.rejects(
+      db.query("UPDATE policies SET version=0 WHERE id=$1", [policy]),
+      /cannot decrease/,
+    );
+    // The server path (version bump) is accepted.
+    await db.query("UPDATE policies SET action='LOG', version=version+1 WHERE id=$1", [policy]);
+    const after = await db.query("SELECT action::text, version FROM policies WHERE id=$1", [
+      policy,
+    ]);
+    assert.deepEqual(after.rows, [{ action: "LOG", version: 2 }]);
   } finally {
     await db.close();
   }
