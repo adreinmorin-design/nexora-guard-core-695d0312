@@ -11,6 +11,7 @@ import type { GovAction } from "./nexora/policy-engine";
 import { SEED_MODELS, SEED_POLICIES, SEED_PROVIDERS } from "./nexora/catalog";
 import { checkOrgEntitlement, requireOrgEntitlement } from "./nexora/entitlements.server";
 import { CONTROL_PLANE_SELECT, type ControlPlaneModule } from "./nexora/control-plane-columns";
+import { AGENT_ADMIN_ROLES, canGrantCapability } from "./nexora/capability-grants";
 
 const GOV_ROLES = ["platform_admin", "org_admin", "governance_admin", "security_admin"];
 
@@ -904,9 +905,25 @@ export const manageControlPlane = createServerFn({ method: "POST" })
         ? ["platform_admin", "org_admin"]
         : data.action === "finding-status"
           ? ["platform_admin", "org_admin", "security_admin"]
-          : ["platform_admin", "org_admin", "security_admin", "agent_admin"];
+          : AGENT_ADMIN_ROLES;
     if (!ws.roles.some((r) => allowed.includes(r)))
       throw new Error("Administration role required.");
+    if (data.action === "grant-capability") {
+      // A caller can grant only what their own roles could grant; the RPC
+      // re-checks this, the agent's organization and status, and audits it.
+      if (!canGrantCapability(ws.roles, data.capability))
+        throw new Error("Your role cannot grant this capability.");
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const granted = await (supabaseAdmin as any).rpc("nexora_grant_agent_capability", {
+        p_org: ws.orgId,
+        p_agent: data.id,
+        p_actor: context.userId,
+        p_capability: data.capability,
+      });
+      if (granted.error || !granted.data)
+        throw new Error("Capability could not be granted. Check the agent and your role.");
+      return { saved: true };
+    }
     if (data.action === "register-mcp") {
       await requireOrgEntitlement(ws.orgId, "mcp_controls");
     }
@@ -921,25 +938,6 @@ export const manageControlPlane = createServerFn({ method: "POST" })
           .eq("org_id", ws.orgId)
           .eq("id", data.id);
         break;
-      case "grant-capability": {
-        const agent = await db
-          .from("agents")
-          .select("id")
-          .eq("org_id", ws.orgId)
-          .eq("id", data.id)
-          .single();
-        if (agent.error || !agent.data) throw new Error("Agent not found in this organization.");
-        query = db.from("agent_capabilities").upsert(
-          {
-            org_id: ws.orgId,
-            agent_id: data.id,
-            capability: data.capability,
-            granted_by: context.userId,
-          },
-          { onConflict: "agent_id,capability" },
-        );
-        break;
-      }
       case "revoke-capability":
         query = db.from("agent_capabilities").delete().eq("org_id", ws.orgId).eq("id", data.id);
         break;
@@ -992,9 +990,12 @@ export const rotateAgentCredential = createServerFn({ method: "POST" })
       p_hash: credential.hash,
       p_prefix: credential.prefix,
     });
+    // nexora_rotate_agent allows only the owner, or a caller whose roles
+    // dominate the owner's and cover every capability the agent holds, and
+    // never reactivates a suspended or archived agent.
     if (error)
       throw new Error(
-        "Credential rotation requires an available agent and an administration role.",
+        "Credential rotation requires an available agent that you own or whose owner's roles you hold.",
       );
     return { token: credential.token };
   });

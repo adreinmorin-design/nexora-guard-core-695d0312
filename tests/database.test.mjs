@@ -1728,3 +1728,159 @@ test("F1: a trialing org is held to the platform trial spend ceiling at admissio
     await db.close();
   }
 });
+
+test("F4: rotation is limited to the owner or a dominating role and never reactivates", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f4a1";
+    const admin = "00000000-0000-4000-8000-00000000f4a2";
+    const agadm = "00000000-0000-4000-8000-00000000f4a3";
+    const agadm2 = "00000000-0000-4000-8000-00000000f4a4";
+    const adminBot = "00000000-0000-4000-8000-00000000f4a5";
+    const draftBot = "00000000-0000-4000-8000-00000000f4a6";
+    const peerBot = "00000000-0000-4000-8000-00000000f4a7";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3)", [admin, agadm, agadm2]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'r4','r4',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'agent_admin'),($1,$4,'agent_admin')",
+      [org, admin, agadm, agadm2],
+    );
+    await db.query(
+      `INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES
+        ($1,$4,'admin-bot','admin-bot',$5,'suspended'),
+        ($2,$4,'draft-bot','draft-bot',$5,'draft'),
+        ($3,$4,'peer-bot','peer-bot',$6,'active')`,
+      [adminBot, draftBot, peerBot, org, admin, agadm2],
+    );
+    await db.query(
+      "INSERT INTO agent_capabilities(org_id,agent_id,capability,granted_by) VALUES($1,$2,'audit:export',$3),($1,$4,'model:invoke',$5)",
+      [org, adminBot, admin, peerBot, agadm2],
+    );
+    let rotation = 0;
+    const rotate = (agent, actor) =>
+      db.query("SELECT nexora_rotate_agent($1,$2,$3,$4,'nxr_aaaaaaaa')", [
+        org,
+        agent,
+        actor,
+        (++rotation).toString(16).padStart(64, "b"),
+      ]);
+    const state = async (agent) =>
+      (await db.query("SELECT status::text, token_hash FROM agents WHERE id=$1", [agent])).rows[0];
+
+    // The audit PoC: an agent_admin takes over the org_admin's suspended agent.
+    await assert.rejects(rotate(adminBot, agadm), /Forbidden/);
+    assert.deepEqual(await state(adminBot), { status: "suspended", token_hash: null });
+    // Even the owner cannot reactivate a suspended agent by rotating it.
+    await assert.rejects(rotate(adminBot, admin), /Agent unavailable/);
+    assert.deepEqual(await state(adminBot), { status: "suspended", token_hash: null });
+    // A claim against the would-be credential fails: nothing was issued.
+    await assert.rejects(
+      db.query("SELECT nexora_claim_agent($1, gen_random_uuid(), $2)", [adminBot, "b".repeat(64)]),
+      /Agent unavailable/,
+    );
+    // agent_admin cannot rotate a draft agent owned by an org_admin either.
+    await assert.rejects(rotate(draftBot, agadm), /Forbidden/);
+    // Positive: the owner issues the first credential of a draft agent.
+    await rotate(draftBot, admin);
+    assert.equal((await state(draftBot)).status, "active");
+    // Positive: a peer agent_admin holds every role of the owner and can
+    // grant model:invoke, so it may rotate the peer's agent.
+    await rotate(peerBot, agadm);
+    assert.match((await state(peerBot)).token_hash, /^b+[0-9a-f]$/);
+    // ...but not once the agent holds a capability the caller cannot grant.
+    await db.query(
+      "INSERT INTO agent_capabilities(org_id,agent_id,capability,granted_by) VALUES($1,$2,'findings:resolve',$3)",
+      [org, peerBot, admin],
+    );
+    await assert.rejects(rotate(peerBot, agadm), /Forbidden/);
+    // org_admin dominates the agent_admin owner.
+    await rotate(peerBot, admin);
+    const audits = await db.query(
+      "SELECT actor_id, resource_id FROM audit_events WHERE org_id=$1 AND action='agent.credential_rotated' ORDER BY created_at, id",
+      [org],
+    );
+    assert.equal(audits.rows.length, 3);
+    assert.equal(
+      audits.rows.some((r) => r.resource_id === adminBot),
+      false,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test("F4: capability grants cannot exceed the granter's roles", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-00000000f4b1";
+    const admin = "00000000-0000-4000-8000-00000000f4b2";
+    const agadm = "00000000-0000-4000-8000-00000000f4b3";
+    const dev = "00000000-0000-4000-8000-00000000f4b4";
+    const bot = "00000000-0000-4000-8000-00000000f4b5";
+    await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3)", [admin, agadm, dev]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'g4','g4',$2)", [
+      org,
+      admin,
+    ]);
+    await db.query(
+      "INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin'),($1,$3,'agent_admin'),($1,$4,'developer')",
+      [org, admin, agadm, dev],
+    );
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES($1,$2,'bot','bot',$3,'active')",
+      [bot, org, admin],
+    );
+    const grant = (actor, capability) =>
+      db.query("SELECT nexora_grant_agent_capability($1,$2,$3,$4) AS id", [
+        org,
+        bot,
+        actor,
+        capability,
+      ]);
+    const caps = async () =>
+      (
+        await db.query(
+          "SELECT capability FROM agent_capabilities WHERE agent_id=$1 ORDER BY capability",
+          [bot],
+        )
+      ).rows.map((r) => r.capability);
+
+    // The audit PoC: agent_admin grants audit:export to an org_admin-owned agent.
+    await assert.rejects(grant(agadm, "audit:export"), /Role cannot grant this capability/);
+    await assert.rejects(grant(agadm, "findings:resolve"), /Role cannot grant this capability/);
+    await assert.rejects(grant(dev, "model:invoke"), /Forbidden/);
+    assert.deepEqual(await caps(), []);
+    // Positive paths, each audited in the same transaction.
+    await grant(agadm, "model:invoke");
+    await grant(admin, "audit:export");
+    assert.deepEqual(await caps(), ["audit:export", "model:invoke"]);
+    const audited = await db.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE org_id=$1 AND action='control.grant-capability'",
+      [org],
+    );
+    assert.equal(audited.rows[0].n, 2);
+    // Cross-tenant: the grant is bound to the agent's organization.
+    const other = "00000000-0000-4000-8000-00000000f4b6";
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'o4','o4',$2)", [
+      other,
+      admin,
+    ]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+      other,
+      admin,
+    ]);
+    await assert.rejects(
+      db.query("SELECT nexora_grant_agent_capability($1,$2,$3,'model:invoke')", [
+        other,
+        bot,
+        admin,
+      ]),
+      /Agent unavailable/,
+    );
+  } finally {
+    await db.close();
+  }
+});

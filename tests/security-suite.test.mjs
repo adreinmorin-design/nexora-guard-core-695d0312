@@ -45,3 +45,19 @@ test("nested and overlapping detections leave no credential fragments", () => {
   const truncated = "-----BEGIN PRIVATE KEY-----\nsynthetic-key-content";
   assert.equal(redact(truncated, inspect(truncated)), "[REDACTED:PRIVATE_KEY]");
 });
+
+test("F4: capability grant and agent takeover rules mirror the database rules", async () => {
+  const { canGrantCapability, roleDominates } =
+    await import("../src/lib/nexora/capability-grants.ts");
+  assert.equal(canGrantCapability(["agent_admin"], "audit:export"), false);
+  assert.equal(canGrantCapability(["agent_admin"], "findings:resolve"), false);
+  assert.equal(canGrantCapability(["agent_admin"], "model:invoke"), true);
+  assert.equal(canGrantCapability(["agent_admin"], "requests:read"), true);
+  assert.equal(canGrantCapability(["governance_admin"], "audit:export"), true);
+  assert.equal(canGrantCapability(["developer"], "requests:read"), false);
+  assert.equal(roleDominates(["agent_admin"], ["org_admin"]), false);
+  assert.equal(roleDominates(["agent_admin"], ["agent_admin"]), true);
+  assert.equal(roleDominates(["org_admin"], ["org_admin", "security_admin"]), true);
+  assert.equal(roleDominates(["org_admin"], ["platform_admin"]), false);
+  assert.equal(roleDominates(["platform_admin"], ["platform_admin"]), true);
+});
