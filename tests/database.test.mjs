@@ -971,9 +971,7 @@ test("approvals.decision_token is withheld from authenticated; other columns and
     // The exact column list listApprovals sends through the authenticated client.
     const source = await readFile("src/lib/nexora.functions.ts", "utf8");
     const listColumns = [
-      ...source
-        .match(/APPROVAL_LIST_COLUMNS =\s*((?:"[^"]*"\s*\+?\s*)+);/)[1]
-        .matchAll(/"([^"]*)"/g),
+      ...source.match(/APPROVAL_LIST_COLUMNS =([^;]*);/)[1].matchAll(/"([^"]*)"/g),
     ]
       .map((m) => m[1])
       .join("");

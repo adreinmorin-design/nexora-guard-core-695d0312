@@ -511,6 +511,7 @@ async function mobileCaptures(browser, storageState, opts) {
 
 function mdCell(text) {
   return String(text ?? "")
+    .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
     .replace(/\n/g, " ");
 }
