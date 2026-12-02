@@ -2366,3 +2366,144 @@ test("F2: EDM fingerprints are service-role written, salts unreadable, labels te
     await db.close();
   }
 });
+
+test("P1.7: decision labels are role-gated, tenant-checked, append-only; the aggregate needs consent and 5 organizations", async () => {
+  const db = await migratedDb();
+  try {
+    const id = (n) => `00000000-0000-4000-8000-0000000017${String(n).padStart(2, "0")}`;
+    const orgs = [1, 2, 3, 4, 5, 6].map(id);
+    const admins = [11, 12, 13, 14, 15, 16].map(id);
+    const developer = id(20);
+    for (const user of [...admins, developer])
+      await db.query("INSERT INTO auth.users(id) VALUES($1)", [user]);
+    const requests = [];
+    for (const [i, org] of orgs.entries()) {
+      await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,$2,$2,$3)", [
+        org,
+        `o${i}`,
+        admins[i],
+      ]);
+      await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+        org,
+        admins[i],
+      ]);
+      const r = await db.query(
+        "INSERT INTO requests(org_id,idempotency_key,decision,status,cost_usd) VALUES($1,$2,'BLOCK','blocked',0) RETURNING id",
+        [org, `p17-${i}`],
+      );
+      requests.push(r.rows[0].id);
+    }
+    await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'developer')", [
+      orgs[0],
+      developer,
+    ]);
+    const label = (org, actor, request, lbl = "false_positive", reason = "policy_too_strict") =>
+      db.query("SELECT nexora_label_decision($1,$2,$3,NULL,NULL,$4,$5) AS id", [
+        org,
+        actor,
+        request,
+        lbl,
+        reason,
+      ]);
+
+    // Role gate and tenant checks.
+    await assert.rejects(label(orgs[0], developer, requests[0]), /Forbidden/);
+    await assert.rejects(label(orgs[0], admins[1], requests[0]), /Forbidden/);
+    await assert.rejects(label(orgs[0], admins[0], requests[1]), /Request not found/);
+    await assert.rejects(
+      db.query("SELECT nexora_label_decision($1,$2,$3,$4,NULL,'approved','other')", [
+        orgs[0],
+        admins[0],
+        requests[0],
+        id(99),
+      ]),
+      /Execution not found/,
+    );
+    await assert.rejects(
+      db.query("SELECT nexora_label_decision($1,$2,$3,NULL,$4,'approved','other')", [
+        orgs[0],
+        admins[0],
+        requests[0],
+        "a".repeat(64),
+      ]),
+      /Governance event not found/,
+    );
+    await assert.rejects(label(orgs[0], admins[0], requests[0], "approved", "free text"), /enum/);
+    for (const [i, org] of orgs.entries()) await label(org, admins[i], requests[i]);
+
+    // Append-only, even for the service role.
+    await assert.rejects(db.query("UPDATE decision_labels SET label='approved'"), /immutable/);
+    await assert.rejects(db.query("DELETE FROM decision_labels"), /immutable/);
+
+    // Members read only their own organization's labels; no direct writes or RPC calls.
+    await asAuthenticated(db, admins[0], async () => {
+      const rows = await db.query("SELECT org_id FROM decision_labels");
+      assert.deepEqual(
+        rows.rows.map((r) => r.org_id),
+        [orgs[0]],
+      );
+      await assert.rejects(
+        db.query(
+          "INSERT INTO decision_labels(org_id,request_id,label,reason,labeled_by) VALUES($1,$2,'approved','other',$3)",
+          [orgs[0], requests[0], admins[0]],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("INSERT INTO org_learning_consent(org_id,share_anonymized) VALUES($1,true)", [
+          orgs[0],
+        ]),
+        /permission denied/,
+      );
+      await assert.rejects(db.query("SELECT * FROM learning_aggregate"), /permission denied/);
+      await assert.rejects(
+        db.query("SELECT nexora_label_decision($1,$2,$3,NULL,NULL,'approved','other')", [
+          orgs[0],
+          admins[0],
+          requests[0],
+        ]),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("SELECT nexora_set_learning_consent($1,$2,true)", [orgs[0], admins[0]]),
+        /permission denied/,
+      );
+    });
+
+    // Consent: org_admin only.
+    await assert.rejects(
+      db.query("SELECT nexora_set_learning_consent($1,$2,true)", [orgs[0], developer]),
+      /Forbidden/,
+    );
+    const aggregate = async () => {
+      await db.query("SELECT nexora_refresh_learning_aggregate()");
+      return (await db.query("SELECT * FROM learning_aggregate")).rows;
+    };
+    // 4 consenting organizations: below the threshold, nothing is published.
+    for (let i = 0; i < 4; i++)
+      await db.query("SELECT nexora_set_learning_consent($1,$2,true)", [orgs[i], admins[i]]);
+    assert.deepEqual(await aggregate(), []);
+    // 5 consenting organizations: one anonymous group, no org_id column.
+    await db.query("SELECT nexora_set_learning_consent($1,$2,true)", [orgs[4], admins[4]]);
+    const published = await aggregate();
+    assert.equal(published.length, 1);
+    assert.deepEqual(Object.keys(published[0]).sort(), [
+      "decision",
+      "label",
+      "labels",
+      "organizations",
+      "reason",
+    ]);
+    assert.equal(Number(published[0].organizations), 5);
+    // The non-consenting sixth organization never counts; a revocation drops below 5 again.
+    await db.query("SELECT nexora_set_learning_consent($1,$2,false)", [orgs[4], admins[4]]);
+    assert.deepEqual(await aggregate(), []);
+    const consent = await db.query(
+      "SELECT share_anonymized, revoked_at IS NOT NULL AS revoked FROM org_learning_consent WHERE org_id=$1",
+      [orgs[4]],
+    );
+    assert.deepEqual(consent.rows, [{ share_anonymized: false, revoked: true }]);
+  } finally {
+    await db.close();
+  }
+});

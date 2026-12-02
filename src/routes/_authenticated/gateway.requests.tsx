@@ -1,8 +1,15 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { listRequests } from "@/lib/nexora.functions";
+import {
+  LABELS,
+  LABEL_REASONS,
+  getDecisionLabels,
+  labelDecision,
+  setLearningConsent,
+} from "@/lib/decision-labels.functions";
 import { DataTable, PageHeader, Tag } from "@/components/nexora/primitives";
 import { ExportRecords } from "@/components/nexora/ExportRecords";
 import { Button } from "@/components/ui/button";
@@ -52,6 +59,9 @@ function Requests() {
     queryFn: () => fn({ data: actor === "all" ? {} : { actor } }),
   });
 
+  const loadLabels = useServerFn(getDecisionLabels);
+  const labels = useQuery({ queryKey: ["decision-labels"], queryFn: () => loadLabels() });
+  const canLabel = Boolean(labels.data?.canLabel);
   const all = (data ?? []) as any[];
   const rows = all.filter(
     (r) =>
@@ -94,13 +104,24 @@ function Requests() {
                 </option>
               ))}
             </select>
+            {labels.data?.canConsent && <ConsentToggle sharing={labels.data.sharing} />}
             <ExportRecords defaultDataset="requests" />
           </>
         }
       />
 
       <DataTable
-        columns={["Time", "Decision", "Model", "Provider", "Tokens", "Cost", "Latency", "Reason"]}
+        columns={[
+          "Time",
+          "Decision",
+          "Model",
+          "Provider",
+          "Tokens",
+          "Cost",
+          "Latency",
+          "Reason",
+          ...(canLabel ? ["Label"] : []),
+        ]}
         loading={isLoading}
         error={error}
         onRetry={() => void refetch()}
@@ -131,6 +152,7 @@ function Requests() {
               </Button>
             )}
           </div>,
+          ...(canLabel ? [<LabelCell requestId={r.id} current={labels.data?.latest[r.id]} />] : []),
         ])}
       />
       <Dialog
@@ -159,5 +181,92 @@ function Requests() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+const humanize = (v: string) => v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, " ");
+
+// Append-only: saving again adds a newer label; the latest one is shown.
+function LabelCell({
+  requestId,
+  current,
+}: {
+  requestId: string;
+  current?: { label: string; reason: string } | undefined;
+}) {
+  const client = useQueryClient();
+  const save = useServerFn(labelDecision);
+  const [label, setLabel] = useState(current?.label ?? "");
+  const [reason, setReason] = useState(current?.reason ?? "");
+  const mutation = useMutation({
+    mutationFn: () => save({ data: { requestId, label: label as any, reason: reason as any } }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["decision-labels"] }),
+  });
+  const select = "rounded-md border border-input bg-background px-2 py-1 text-xs";
+  return (
+    <div className="flex min-w-44 flex-col gap-1">
+      <select
+        aria-label="Decision label"
+        className={select}
+        value={label}
+        onChange={(e) => setLabel(e.target.value)}
+      >
+        <option value="">Label…</option>
+        {LABELS.map((l) => (
+          <option key={l} value={l}>
+            {humanize(l)}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Label reason"
+        className={select}
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+      >
+        <option value="">Reason…</option>
+        {LABEL_REASONS.map((l) => (
+          <option key={l} value={l}>
+            {humanize(l)}
+          </option>
+        ))}
+      </select>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={!label || !reason || mutation.isPending}
+        onClick={() => mutation.mutate()}
+      >
+        {mutation.isPending ? "Saving…" : mutation.isSuccess ? "Saved" : "Save label"}
+      </Button>
+      {mutation.error && (
+        <span role="alert" className="text-xs text-critical">
+          {mutation.error.message}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ConsentToggle({ sharing }: { sharing: boolean }) {
+  const client = useQueryClient();
+  const save = useServerFn(setLearningConsent);
+  const mutation = useMutation({
+    mutationFn: (share: boolean) => save({ data: { share } }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["decision-labels"] }),
+  });
+  return (
+    <label
+      className="flex items-center gap-2 text-sm"
+      title="Counts only (label, reason, decision), never ids or content; published only when at least 5 organizations contribute."
+    >
+      <input
+        type="checkbox"
+        checked={sharing}
+        disabled={mutation.isPending}
+        onChange={(e) => mutation.mutate(e.target.checked)}
+      />
+      Share anonymized label statistics
+    </label>
   );
 }
