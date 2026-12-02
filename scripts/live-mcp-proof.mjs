@@ -324,6 +324,22 @@ try {
   } catch (error) {
     step("cleanup", { error: String(error?.message ?? error).slice(0, 200) }, false);
   }
+  // 5. Archive this run's servers so repeated runs never use up the plan's server limit.
+  try {
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto(`${base}/module/mcp-gateway`, { waitUntil: "networkidle", timeout });
+    const archived = [];
+    for (const name of [redirectName, serverName]) {
+      const button = page.getByRole("button", { name: `Archive ${name}`, exact: true });
+      if (!(await button.count())) continue;
+      await button.click();
+      await page.getByRole("status").getByText("Server archived.").waitFor({ timeout });
+      archived.push(name);
+    }
+    step("run's MCP servers archived", { archived: archived.length }, true);
+  } catch (error) {
+    step("archive servers", { error: String(error?.message ?? error).slice(0, 200) }, false);
+  }
   await browser.close();
   evidence.finishedAt = new Date().toISOString();
   evidence.ok = failures.length === 0;

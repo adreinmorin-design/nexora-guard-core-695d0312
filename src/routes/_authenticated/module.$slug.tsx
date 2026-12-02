@@ -222,8 +222,17 @@ function ModuleContent({ slug }: { slug: string }) {
       await client.invalidateQueries();
     },
   });
-  const pending = mutation.isPending || creation.isPending || discovery.isPending;
-  const error = mutation.error || creation.error || discovery.error;
+  const archive = useMutation({
+    mutationFn: (serverId: string) =>
+      manageTools({ data: { action: "server-status", serverId, status: "archived" } }),
+    onSuccess: async () => {
+      setMessage("Server archived.");
+      await client.invalidateQueries();
+    },
+  });
+  const pending =
+    mutation.isPending || creation.isPending || discovery.isPending || archive.isPending;
+  const error = mutation.error || creation.error || discovery.error || archive.error;
 
   const tabs = slug === "agent-registry" || slug === "agent-tools" ? AGENT_TABS : undefined;
   const header = (
@@ -468,17 +477,36 @@ function ModuleContent({ slug }: { slug: string }) {
                           ))}
                       </div>
                     ) : slug === "mcp-gateway" ? (
-                      <button
-                        className={secondaryButton}
-                        disabled={pending || r.readiness !== "READY"}
-                        aria-label={`Discover tools on ${r.name}`}
-                        onClick={() => {
-                          setMessage("");
-                          discovery.mutate(r.id);
-                        }}
-                      >
-                        Discover tools
-                      </button>
+                      r.status === "archived" ? (
+                        "Archived"
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            className={secondaryButton}
+                            disabled={pending || r.readiness !== "READY"}
+                            aria-label={`Discover tools on ${r.name}`}
+                            onClick={() => {
+                              setMessage("");
+                              discovery.mutate(r.id);
+                            }}
+                          >
+                            Discover tools
+                          </button>
+                          <button
+                            className={secondaryButton}
+                            disabled={pending}
+                            aria-label={`Archive ${r.name}`}
+                            onClick={() => {
+                              if (!window.confirm(`Archive ${r.name}? This cannot be undone.`))
+                                return;
+                              setMessage("");
+                              archive.mutate(r.id);
+                            }}
+                          >
+                            Archive
+                          </button>
+                        </div>
+                      )
                     ) : (
                       <button
                         className={secondaryButton}
