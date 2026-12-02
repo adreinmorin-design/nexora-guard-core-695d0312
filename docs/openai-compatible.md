@@ -8,8 +8,8 @@ governed execution, DLP, secret and prompt-injection checks, deterministic
 policy, approvals, budget reservation, provider dispatch, response inspection,
 settlement and audit.
 
-Status: **IMPLEMENTED**, not deployed and not runtime-verified against a live
-provider. See `docs/verification-ledger.yaml#openai_compatible_endpoint`.
+Status: **RUNTIME_VERIFIED** on the deployed host (live proof run 46853696784, P0.3b). See
+`docs/verification-ledger.yaml#openai_compatible_endpoint`.
 
 ## Base URL
 

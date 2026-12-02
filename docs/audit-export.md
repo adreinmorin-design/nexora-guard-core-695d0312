@@ -5,7 +5,7 @@ them over HTTP. Both paths are **read-only**: they never update or delete a
 record. The only write is one `audit.export` audit event that records the export
 itself.
 
-Status: **IMPLEMENTED**, not deployed, not runtime-verified. See
+Status: **RUNTIME_VERIFIED** on the deployed host (live proof run 46853696784, P0.3b). See
 `docs/verification-ledger.yaml#audit_export`.
 
 ## Rules (console and API)
