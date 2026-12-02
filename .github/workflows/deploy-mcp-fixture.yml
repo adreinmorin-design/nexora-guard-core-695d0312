@@ -1,0 +1,56 @@
+name: Deploy MCP Fixture
+
+# Deploys fixtures/mcp-fixture as its own Worker (nexora-mcp-fixture) for the live MCP
+# proof (roadmap P0.3a, docs/proofs/p0-3a-live-mcp-path.md). It holds no secrets and
+# never touches the nexora-guard Worker. Manual, main only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-mcp-fixture
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      - name: Deploy fixture Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is required."
+            exit 1
+          fi
+          bunx wrangler@4.164.0 deploy --config fixtures/mcp-fixture/wrangler.jsonc | tee deploy.log
+          url="$(grep -oE 'https://nexora-mcp-fixture\.[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)"
+          if [ -z "$url" ]; then
+            echo "::error::Could not read the fixture URL from the deploy output."
+            exit 1
+          fi
+          curl -fsS "$url/stats" > /dev/null
+          {
+            echo "## MCP fixture deployed"
+            echo ""
+            echo "Origin: \`$url\`"
+            echo ""
+            echo "Set the repository variable \`MCP_FIXTURE_URL\` to this origin and add it to the"
+            echo "\`MCP_ALLOWED_ORIGINS\` secret (comma-separated), then run Deploy (Cloudflare Workers)."
+          } >> "$GITHUB_STEP_SUMMARY"

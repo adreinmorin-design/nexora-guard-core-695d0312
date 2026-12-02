@@ -174,7 +174,7 @@ capabilities:
     evidence:
       - type: ci_tests
         value: MCP/governance implementation is merged and covered by repository tests
-    blocker: Requires live MCP server, approved tool, grant, and allow/deny proof
+    blocker: Requires live MCP server, approved tool, grant, and allow/deny proof (proof prepared, see live_mcp_path)
     verification_status: NOT_VERIFIED
     evidence_scope:
       Historical references below are retained; they do not establish current deployed application
@@ -827,6 +827,14 @@ verification_session_2026_11_25:
     live_run_2026_12_01: "Run 46595799631 (2026-12-01 07:07Z, main 4beac62 deployed by run 46595725082): 10/10 steps passed. Forged credential 403; connect 200; console consent; credential issued; status read 200; governed request 200 completed, decision LOG, request ba301e57-6912-4c53-b1d4-a82fce481af3, intent 68e38794-cb62-46ea-862d-0f94f981cb3c, execution 2ebf8f0d-6148-4895-b5f7-9b97301e0524, provider response id present, 56 in / 1 out tokens, $0.000006; replay 403 (no second request row and so no second provider call, see readback); restricted data BLOCK (request 0871302f-0fa6-4313-a929-b114c6b6286b, execution 113e4b77-944f-4edd-991e-df7fb39ec5d4, findings credit_card+phone, no provider id, 0 tokens, $0); agent disconnected; revoked credential 403."
     sql_readback_2026_12_01: "Read-only on pivwdmtcfzanrcbpkdqn: request ba301e57 actor_type agent, agent_id set, decision LOG, policy_version 1, status completed, tokens > 0, cost > 0, provider_response_id set; governed execution 2ebf8f0d -> intent 68e38794 (status flagged), workflow_outcome COMPLETED, governance_outcome ALLOW; execution_events audit running/completed, both linked to the request; governance_audit_events in chain order PRE_EXECUTION ALLOW, PRE_MODEL_INVOCATION ALLOW (policy v1), PRE_RESPONSE ALLOW (policy v1). The agent has exactly 2 request rows (ba301e57 completed with provider id, 0871302f blocked without one): the refused replay created no request and made no provider call. Blocked request 0871302f: BLOCK, blocked, provider_response_id null, 0 tokens, cost 0; its execution events end execution:blocked."
     gaps_observed: "Evidence-quality gaps (not enforcement failures), to fix separately: (1) the completed agent execution records only audit-stage execution_events, not the identity..execution stages; (2) on the blocked execution the pii stage reads 'passed' although DLP found credit_card and phone and the request was BLOCKed; (3) the PRE_EXECUTION governance audit event has no policy_version."
+  live_mcp_path:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Roadmap P0.3a: device-flow agent -> /api/agent kind tool -> capability and tool-grant checks -> request inspection -> remote MCP tools/call -> response inspection -> persisted invocation, governed execution and governance audit; deny paths: ungranted tool, restricted arguments, restricted tool result, redirecting server, revoked credential, each with 0 remote requests where the call is denied."
+    proof: "Fixture MCP server fixtures/mcp-fixture (Worker nexora-mcp-fixture, deployed by .github/workflows/deploy-mcp-fixture.yml) counts what reaches it. .github/workflows/live-mcp-proof.yml runs scripts/live-mcp-proof.mjs. Expected evidence, owner setup and read-only SQL readback: docs/proofs/p0-3a-live-mcp-path.md."
+    console: "IMPLEMENTED: the MCP gateway module now offers the server credential mode (bearer or none) at registration, a Discover tools action per ready server, tool approve/suspend, and tool grants/revocation for agents. These call the existing manageAgentTools/getAgentWorkbench server functions, which had no UI, so MCP tools could not be approved or granted from the console before."
+    evidence: "tests/mcp-fixture.test.mjs (bun run test:mcp): NEXORA's real MCP transport against the fixture handler: initialize, tools/list and tools/call work; a 307 endpoint is refused and its target never contacted (fails when redirect manual is removed from mcp-transport.ts, mutation checked); restricted data in arguments is counted."
+    not_verified: "Live run pending the owner setup in the proof doc (fixture deploy, MCP_FIXTURE_URL, MCP_ALLOWED_ORIGINS, E2E org on Team or Enterprise). Bearer-mode servers (MCP_TOKEN_<uuid>) are not exercised by this proof."
   security_audit_2026_12_01:
     status: DEPLOYED
     verification_status: NOT_VERIFIED
