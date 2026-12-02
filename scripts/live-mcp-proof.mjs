@@ -135,6 +135,7 @@ const serverName = `P0.3a fixture ${runTag}`;
 const redirectName = `P0.3a redirect ${runTag}`;
 let token = null;
 const toolIds = {};
+const registered = [];
 
 async function registerServer(name, url) {
   await page.goto(`${base}/module/mcp-gateway`, { waitUntil: "networkidle", timeout });
@@ -144,6 +145,7 @@ async function registerServer(name, url) {
   await form.getByLabel("Server credential").selectOption("none");
   await form.getByRole("button", { name: "Register" }).click();
   await page.getByRole("status").getByText("Saved.").waitFor({ timeout });
+  registered.push(name);
   const row = page.locator("tr", { hasText: name });
   await row.waitFor({ timeout });
   return row;
@@ -329,14 +331,17 @@ try {
     page.on("dialog", (dialog) => dialog.accept());
     await page.goto(`${base}/module/mcp-gateway`, { waitUntil: "networkidle", timeout });
     const archived = [];
-    for (const name of [redirectName, serverName]) {
+    for (const name of registered) {
       const button = page.getByRole("button", { name: `Archive ${name}`, exact: true });
-      if (!(await button.count())) continue;
-      await button.click();
+      await button.click({ timeout });
       await page.getByRole("status").getByText("Server archived.").waitFor({ timeout });
       archived.push(name);
     }
-    step("run's MCP servers archived", { archived: archived.length }, true);
+    step(
+      "run's MCP servers archived",
+      { registered: registered.length, archived: archived.length },
+      archived.length === registered.length,
+    );
   } catch (error) {
     step("archive servers", { error: String(error?.message ?? error).slice(0, 200) }, false);
   }
