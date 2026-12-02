@@ -894,12 +894,13 @@ verification_session_2026_11_25:
     not_verified: "Pages not yet viewed on the deployed host."
   mcp_server_archive:
     status: IMPLEMENTED
-    verification_status: NOT_VERIFIED
+    verification_status: RUNTIME_VERIFIED
     scope: "Archived MCP servers no longer count toward the plan's MCP server limit (as agents already did); archiving is final (trigger mcp_servers_archive_final refuses any status change of an archived server, so discovery cannot revive one). Console: Archive button per server (confirmation). Live MCP proof archives its two servers at the end of every run, so repeated runs no longer exhaust the limit (cause of the 2026-12-02 'Plan resource limit reached' proof failure; 6 old draft redirect servers were deleted on the owner's instruction)."
     migration: supabase/migrations/20261203000100_archived_mcp_servers_free_plan_slots.sql
     evidence: "tests/database.test.mjs 'Archived MCP servers free plan slots, and archiving is final': at 10/10 an insert is refused, suspended still counts, archived frees a slot, archived -> active/suspended/draft refused. Mutation checked: counting archived servers or removing the finality check fails the test."
     migration_live_apply: "Applied 2026-12-02 on the owner's instruction via apply_migration (20261203000100_archived_mcp_servers_free_plan_slots, recorded). Readback: trigger mcp_servers_archive_final present, plan limit counts only non-archived servers, the trigger function is not executable by authenticated. Live MCP proof 46995760502 passed but archived 0 servers because the console with the Archive button was not yet deployed; the step now fails unless every registered server is archived."
-    not_verified: "A live MCP proof run ending with its servers archived."
+    live_proof: "Live MCP Proof 46997366682 (2026-12-02): all deny-path steps passed and 'run's MCP servers archived' registered 2, archived 2. SQL readback: 'P0.3a redirect/fixture 2026-12-02T23:45:28' both status archived."
+    not_verified: "None for this entry. Earlier proof servers (pre-cleanup runs) remain non-archived and still use plan slots."
   security_audit_2026_12_01:
     status: DEPLOYED
     verification_status: NOT_VERIFIED
