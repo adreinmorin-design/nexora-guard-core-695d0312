@@ -158,16 +158,19 @@ export function parseSection(body) {
 
 /** Removes Markdown syntax so text reads cleanly in a social post. */
 export function toPlainText(markdown) {
-  return (
-    markdown
-      // Plain-text output: drop comments, then every remaining angle bracket.
-      .replace(/<!--[\s\S]*?--!?>/g, "")
-      .replace(/[<>]/g, "")
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/\*\*|__|`/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-  );
+  // Plain-text output: drop comments until none remain, then every angle bracket.
+  let text = markdown;
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(/<!--[\s\S]*?--!?>/g, "");
+  } while (text !== previous);
+  return text
+    .replace(/[<>]/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 const SECRET_PATTERNS = [
