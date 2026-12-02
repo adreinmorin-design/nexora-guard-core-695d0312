@@ -1078,7 +1078,19 @@ export const getAgentWorkbench = createServerFn({ method: "POST" })
         .order("display_name"),
     ]);
     if (results.some((r) => r.error)) throw new Error("Agent workbench could not be loaded.");
+    // P1.9: advisory per-tool risk from this organization's last 30 days of invocations.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const scores = await (supabaseAdmin as any).rpc("nexora_tool_risk_scores", {
+      p_org: ws.orgId,
+      p_days: 30,
+    });
     return {
+      riskScores: (scores.error ? [] : (scores.data ?? [])) as Array<{
+        tool_id: string;
+        invocations: number;
+        score: number;
+        band: string;
+      }>,
       workspace: ws,
       agents: results[0].data,
       tools: results[1].data,
