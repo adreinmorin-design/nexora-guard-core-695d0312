@@ -871,14 +871,16 @@ verification_session_2026_11_25:
     scope: "Roadmap P1.9: nexora_tool_risk_scores(p_org, p_days) scores each tool 0-100 from the organization's own tool_invocations (blocked + 0.5 x held for approval, over calls in the window), banded low/medium/high. Advisory only: shown as 'Observed risk' in the MCP tools table (getAgentWorkbench); it never lowers declared risk or skips approval. service_role only."
     migration: supabase/migrations/20261202000200_tool_risk_and_agent_baselines.sql
     evidence: "tests/database.test.mjs 'P1.9/P1.10: ...': scores cover only the caller organization's tools (another organization's 30 calls never appear), held call scores 50/high, blocked counted, authenticated cannot execute. Mutation checked: removing the org filter fails the test."
-    not_verified: "Migration not yet applied live; console column on the deployed host."
+    migration_live_apply: "Applied 2026-12-02 on the owner's instruction via apply_migration (20261202000200_tool_risk_and_agent_baselines, recorded in schema_migrations). Readback: both functions SECURITY DEFINER with search_path='', executable by service_role only (not anon or authenticated); nexora_tool_risk_scores on the live E2E org returned 7 tools scored from its 10 recorded invocations (the earlier proof's blocked and held calls, all high)."
+    not_verified: "Console column on the deployed host."
   agent_behavior_baselines:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
     scope: "Roadmap P1.10: nexora_tool_sequence_anomaly(p_org, p_agent, p_tool, p_exclude) flags a tool-call transition (previous tool -> this tool) the agent has not made in its last 30 days, once it has at least 20 prior calls (before that: 'learning', nothing flagged). executeTool (mcp.server.ts) sends a flagged call to a scoped human approval before any remote fetch; if the baseline cannot be read it fails closed to approval. The in-flight invocation is excluded from its own baseline."
     migration: supabase/migrations/20261202000200_tool_risk_and_agent_baselines.sql
     evidence: "tests/database.test.mjs 'P1.9/P1.10: ...': learning below 20 calls, seen transition not flagged, unseen transition flagged, in-flight call excluded, service_role only. tests/mcp-enforcement.test.mjs 'P1.10: ...': anomalous and baseline-error cases both stop at pending_approval with 0 remote fetches and 1 approval. Mutation checked: forcing anomalous=false, dropping the 20-call threshold, removing the gate condition or the fail-closed branch each fails a test."
-    not_verified: "Migration not yet applied live; a live anomalous call held for approval."
+    migration_live_apply: "Applied 2026-12-02 on the owner's instruction via apply_migration (20261202000200_tool_risk_and_agent_baselines, recorded in schema_migrations). Readback: both functions SECURITY DEFINER with search_path='', executable by service_role only (not anon or authenticated); nexora_tool_risk_scores on the live E2E org returned 7 tools scored from its 10 recorded invocations (the earlier proof's blocked and held calls, all high)."
+    not_verified: "A live anomalous call held for approval."
   quickstart:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
