@@ -119,6 +119,9 @@ test("wrangler.jsonc pins the worker name and compatibility date", () => {
   );
   assert.equal(json.name, "nexora-guard");
   assert.match(json.compatibility_date, /^\d{4}-\d{2}-\d{2}$/);
+  // Outbound fetch must use the public internet (same-account Workers are reached
+  // like any other host, e.g. the live MCP proof fixture).
+  assert.ok(json.compatibility_flags?.includes("global_fetch_strictly_public"));
 });
 
 test("strict mode is opt-in and only enabled by NEXORA_STRICT_PUBLIC_CONFIG=1", async () => {
