@@ -191,10 +191,13 @@ try {
   const redirectRow = await registerServer(redirectName, `${fixture}/redirect`);
   // The badge shows a humanized label ("Origin not allowed"); the Discover button is
   // enabled only when the server reads READY, so it is the source of truth.
+  // The row can render while the save is still settling (button disabled while pending),
+  // so give it up to 20 s to become enabled before reading the state.
+  const discoverButton = page.getByRole("button", { name: `Discover tools on ${redirectName}` });
+  for (let i = 0; i < 20 && !(await discoverButton.isEnabled()); i++)
+    await page.waitForTimeout(1000);
   const rowText = await redirectRow.innerText();
-  const discoverEnabled = await page
-    .getByRole("button", { name: `Discover tools on ${redirectName}` })
-    .isEnabled();
+  const discoverEnabled = await discoverButton.isEnabled();
   const readiness = /origin.?not.?allowed/i.test(rowText)
     ? "ORIGIN_NOT_ALLOWED"
     : /credential.?required/i.test(rowText)
