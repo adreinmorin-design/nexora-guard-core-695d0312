@@ -2,8 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { LegalPage } from "@/components/legal-page";
 
 // Mirrors docs/verification-ledger.yaml. "Live-verified" only where a live run is recorded.
-export const STATUS_AS_OF = "2026-12-02";
-export const CONTROLS: Array<[string, "Live-verified" | "Tested, not live-verified", string]> = [
+const STATUS_AS_OF = "2026-12-02";
+const CONTROLS: Array<[string, "Live-verified" | "Tested, not live-verified", string]> = [
   ["OpenAI-compatible /v1 endpoint", "Live-verified", "Live proof run 46853696784"],
   ["Audit export (/api/export)", "Live-verified", "Live proof run 46853696784"],
   ["MCP gateway deny paths", "Live-verified", "Live MCP proof run 46828925843"],

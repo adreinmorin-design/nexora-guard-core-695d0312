@@ -98,7 +98,7 @@ export function bumpVersion(current, bump) {
 export function extractChangelogSection(changelog, version) {
   if (!parseVersion(version)) throw new Error(`Invalid version: ${version}`);
   const lines = changelog.replace(/\r\n/g, "\n").split("\n");
-  const escaped = version.replace(/\./g, "\\.");
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const heading = new RegExp(`^## \\[${escaped}\\](?:\\s+-\\s+(\\d{4}-\\d{2}-\\d{2}))?\\s*$`);
   const start = lines.findIndex((line) => heading.test(line));
   if (start === -1) throw new Error(`CHANGELOG.md has no section for ${version}`);
@@ -160,6 +160,7 @@ export function parseSection(body) {
 export function toPlainText(markdown) {
   return markdown
     .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--|-->/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
