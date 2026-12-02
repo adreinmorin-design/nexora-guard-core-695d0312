@@ -843,6 +843,14 @@ verification_session_2026_11_25:
     live_run_2026_12_02: "Run 46822866956 (main 0a89569, deployed by run 46822757362 with global_fetch_strictly_public): fixture origin READY; redirecting server refused (fixture: 1 request to /redirect, 0 to /mcp); discovery found 3 tools (3 /mcp requests, 0 tool calls); echo, leak and ping approved; echo and leak granted. Granted echo and leak held: pending_approval / REQUIRE_APPROVAL, 0 fixture requests. Ungranted ping: BLOCK, 0 fixture requests. Card number in echo arguments: BLOCK, 0 fixture requests. After disconnect: HTTP 403, 0 fixture requests."
     sql_readback_2026_12_02: "Read-only on pivwdmtcfzanrcbpkdqn: tool_invocations 3cbfbfde (echo) and e14f5b26 (leak) pending_approval / REQUIRE_APPROVAL, each with a pending mcp.execute approval; b140a48d (ping) blocked / BLOCK 'Agent lacks tool capability.'; 6791ebec (card args) blocked / BLOCK 'Restricted Data Protection v1 -> BLOCK (detection_category=credit_card)'; 0 mcp.dispatch audit rows for all four. Execution 3abde02f governance events: PRE_EXECUTION ALLOW, PRE_TOOL_INVOCATION ALLOW (Baseline Traffic Logging v1, policy_version 1)."
     not_verified: "Approved execution: an approver (a second account, since self-approval is refused) approves, the tool runs exactly once, and a restricted tool result is withheld or redacted. Needs a second E2E account with an approver role; tracked as a later item. Bearer-mode servers (MCP_TOKEN_<uuid>) are not exercised."
+  hygiene_2026_12_02:
+    status: DEPLOYED
+    verification_status: RUNTIME_VERIFIED
+    scope: "Roadmap P0.6: Dependabot, orphan test tenants, owner-only settings."
+    dependabot: "0 open Dependabot alerts and 0 open pull requests (GitHub API, 2026-12-02); bun audit --audit-level=high clean after #84."
+    tenants: "Read-only on pivwdmtcfzanrcbpkdqn 2026-12-02: 2 organizations (both with members, team trial), 2 auth users, 0 users without an organization, 0 memberships without a user, 0 unconfirmed users. No orphan tenants; nothing deleted."
+    advisors: "Supabase security advisor 2026-12-02: rls_enabled_no_policy (INFO) on 7 service-role-only tables (agent_calls, agent_connections, email_deliveries, email_mailboxes, gateway_reservations, governance_audit_heads, paddle_webhook_events): intentional, authenticated has no grants. auth_leaked_password_protection (WARN): owner setting, open."
+    owner_checklist_open: "Enable leaked password protection (Supabase Auth settings). Confirm Auth Site URL and redirect allowlist list only the production host. Apply migration 20261201000900 (EDM fingerprints). Paddle sandbox secrets for P0.4."
   security_audit_2026_12_01:
     status: DEPLOYED
     verification_status: NOT_VERIFIED
