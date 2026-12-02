@@ -679,6 +679,7 @@ verification_session_2026_11_25:
   openai_compatible_endpoint:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
+    live_proof: "Prepared (P0.3b): .github/workflows/live-openai-export-proof.yml runs scripts/live-openai-export-proof.mjs; expected evidence and SQL readback in docs/proofs/p0-3b-live-openai-export.md. Not yet run live."
     scope: "POST /v1/chat/completions and GET /v1/models (docs/openai-compatible.md). Adapter over the /api/agent kind:model path: agentBearer -> authenticateAgent/nexora_claim_agent -> runAgentOperation -> executeAgentModel -> runGovernedRequest. No parallel execution path."
     evidence:
       - "tests/openai-compat.test.mjs 33/33 under node --test (bun run test:openai) and bun test; only the Supabase admin client and global fetch are faked."
@@ -694,6 +695,7 @@ verification_session_2026_11_25:
   audit_export:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
+    live_proof: "Prepared (P0.3b): .github/workflows/live-openai-export-proof.yml runs scripts/live-openai-export-proof.mjs; expected evidence and SQL readback in docs/proofs/p0-3b-live-openai-export.md. Not yet run live."
     migration_applied_live: "20261129000100_audit_export_capability applied to Nexora Guard (pivwdmtcfzanrcbpkdqn) 2026-11-29 via apply_migration; read-only SQL: nexora_start_connection and nexora_consent_connection both contain audit:export, neither executable by anon or authenticated; 27 migrations recorded."
     scope: "Console exportRecords server function (Audit Log, Requests, Findings, Execution Control Export button) and GET /api/export with the audit:export agent capability (docs/audit-export.md). Datasets requests, findings, audit, governance (hash-chain fields), executions, execution_events; CSV or NDJSON; UTC [from,to) range of at most 31 days; refused above 50,000 rows; read-only except one audit.export audit event."
     evidence:
