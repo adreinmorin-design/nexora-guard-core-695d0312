@@ -202,7 +202,10 @@ test("announcement drafts stay within LinkedIn, X and blurb limits", () => {
   assert.ok(drafts.linkedin.includes(`See it in action: ${SITE}`));
   const tags = drafts.linkedin.match(/#\w+/g);
   assert.ok(tags.length >= 3 && tags.length <= 5, tags.join(" "));
-  assert.ok(drafts.x.split(/\s+/).includes(SITE), drafts.x);
+  assert.ok(
+    drafts.x.split(/\s+/).some((word) => word === SITE),
+    drafts.x,
+  );
   assert.match(drafts.blurb, /^NEXORA v2\.2\.0 \(2026-12-10\)\./);
 });
 

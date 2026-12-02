@@ -615,7 +615,8 @@ for (const role of ["user", "system", "assistant", "developer"]) {
       assert.equal(res.status, 403, JSON.stringify(body));
       assertOpenAiError(body, "policy_violation");
       assert.equal(body.error.code, "BLOCK");
-      assert.doesNotMatch(JSON.stringify(body), /4111/);
+      // The card digits, not any id that happens to start with 4111.
+      assert.doesNotMatch(JSON.stringify(body), /4111[ -]?1111/);
       assert.equal(fetchCalls.length, 0, "provider fetch must not be invoked");
       assert.equal(
         db.rpcCalls.some((c) => c.fn === "nexora_reserve"),
