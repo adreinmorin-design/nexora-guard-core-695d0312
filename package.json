@@ -39,7 +39,7 @@
     "seroval": "1.7.9",
     "shell-quote": "1.11.0",
     "source-map-js": "1.2.2",
-    "minimatch": "11.0.1",
+    "minimatch": "11.0.8",
     "@tanstack/react-start": "1.168.60",
     "@tanstack/start-server-core": "1.169.39",
     "ip-address": "10.7.6",
