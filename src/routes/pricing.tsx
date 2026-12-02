@@ -125,7 +125,8 @@ function Pricing() {
           </h1>
           <p className="mt-4 text-muted-foreground">
             Every plan includes the governed gateway, policy engine, DLP and cost visibility. AI
-            provider usage is billed separately by your model provider.
+            provider usage is billed separately by your model provider. Blocked requests never reach
+            a provider, so they use no provider tokens.
           </p>
         </div>
 

@@ -174,3 +174,25 @@ test("deploy syncs server secrets from GitHub without exposing them and keeps da
   assert.match(deploy, /trap 'rm -f "\$file"' EXIT/);
   assert.doesNotMatch(deploy, /cat "\$file"/);
 });
+
+test("P2.12: the public status page never claims more than the verification ledger", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ledger = readFileSync("docs/verification-ledger.yaml", "utf8");
+  const page = readFileSync("src/routes/status.tsx", "utf8")
+    .replace(/\[\s+/g, "[")
+    .replace(/,\s+/g, ", ");
+  const status = (key) =>
+    ledger.match(new RegExp(`\\n  ${key}:\\n(?:    .*\\n)*?    verification_status: (\\w+)`))?.[1];
+  for (const [row, key] of [
+    ["OpenAI-compatible /v1 endpoint", "openai_compatible_endpoint"],
+    ["Audit export (/api/export)", "audit_export"],
+    ["Tool risk scores", "tool_risk_scores"],
+    ["Agent behavior baselines → approvals", "agent_behavior_baselines"],
+    ["Decision labels and learning consent", "decision_labels_learning_consent"],
+    ["Compliance evidence report", "compliance_mapping"],
+  ]) {
+    const live = page.includes(`["${row}", "Live-verified"`);
+    assert.ok(live || page.includes(`["${row}", "Tested, not live-verified"`), row);
+    assert.equal(live, status(key) === "RUNTIME_VERIFIED", `${row} vs ledger ${key}`);
+  }
+});

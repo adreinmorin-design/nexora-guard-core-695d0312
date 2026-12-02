@@ -44,6 +44,12 @@ function Landing() {
           <span className="font-display text-sm font-semibold tracking-[0.2em]">NEXORA</span>
         </div>
         <div className="flex items-center gap-3">
+          <Link to="/docs" className="text-sm text-muted-foreground hover:text-foreground">
+            Docs
+          </Link>
+          <Link to="/status" className="text-sm text-muted-foreground hover:text-foreground">
+            Status
+          </Link>
           <Link to="/pricing" className="text-sm text-muted-foreground hover:text-foreground">
             Pricing
           </Link>

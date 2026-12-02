@@ -879,6 +879,17 @@ verification_session_2026_11_25:
     migration: supabase/migrations/20261202000200_tool_risk_and_agent_baselines.sql
     evidence: "tests/database.test.mjs 'P1.9/P1.10: ...': learning below 20 calls, seen transition not flagged, unseen transition flagged, in-flight call excluded, service_role only. tests/mcp-enforcement.test.mjs 'P1.10: ...': anomalous and baseline-error cases both stop at pending_approval with 0 remote fetches and 1 approval. Mutation checked: forcing anomalous=false, dropping the 20-call threshold, removing the gate condition or the fail-closed branch each fails a test."
     not_verified: "Migration not yet applied live; a live anomalous call held for approval."
+  quickstart:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Roadmap P2.11: docs/quickstart.md and public /docs page: create an nxr_ key, swap the OpenAI SDK base_url, send an allowed and a test-card call, see the BLOCK row in Requests. The same steps are what the live OpenAI proof (run 46853696784) automates."
+    not_verified: "A first-time user timed through the steps on the deployed host."
+  public_docs_status_pricing_onboarding:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "Roadmap P2.12: public /docs and /status pages (linked from the landing page), pricing note that blocked requests use no provider tokens, docs/design-partner-onboarding.md (11-step checklist)."
+    evidence: "tests/public-config.test.mjs 'P2.12: ...': every /status row is Live-verified only if its ledger entry is RUNTIME_VERIFIED. Mutation checked: marking tool risk scores Live-verified fails the test."
+    not_verified: "Pages not yet viewed on the deployed host."
   security_audit_2026_12_01:
     status: DEPLOYED
     verification_status: NOT_VERIFIED
