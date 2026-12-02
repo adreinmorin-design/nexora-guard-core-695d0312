@@ -22,7 +22,7 @@ verification_baseline:
     retains its tested SHA.
 capabilities:
   provider_request_evidence:
-    status: IMPLEMENTED
+    status: DEPLOYED
     verification_status: NOT_VERIFIED
     evidence:
       - type: implementation
@@ -262,7 +262,7 @@ database_inspection:
   initial_paddle_webhook_events: 0
 repository_controls:
   ci:
-    status: IMPLEMENTED
+    status: DEPLOYED
     check_result: success
     runtime_verification_status: NOT_VERIFIED
     evidence:
@@ -678,8 +678,9 @@ verification_session_2026_11_25:
     blocker: "Live proof needs GOOGLE_AI_API_KEY set as a Worker secret, a deploy, and an administrator summarizing a recorded failed request on the live host."
   openai_compatible_endpoint:
     status: IMPLEMENTED
-    verification_status: NOT_VERIFIED
-    live_proof: "Prepared (P0.3b): .github/workflows/live-openai-export-proof.yml runs scripts/live-openai-export-proof.mjs; expected evidence and SQL readback in docs/proofs/p0-3b-live-openai-export.md. Not yet run live."
+    verification_status: RUNTIME_VERIFIED
+    live_proof: "Prepared (P0.3b): .github/workflows/live-openai-export-proof.yml runs scripts/live-openai-export-proof.mjs; expected evidence and SQL readback in docs/proofs/p0-3b-live-openai-export.md. Run live."
+    live_run_2026_12_02: "Run 46853696784 (2026-12-02 ~09:43Z, main 1a1ef89) with the openai SDK 6.15.0: /v1/models listed the proof model; chat completion 200 decision LOG, completed, 60 prompt / 1 completion tokens; card number 403 policy_violation BLOCK (x-nexora-request-id returned); Idempotency-Key replay 403 admission_denied; revoked credential 403. SQL readback: request a646b1ae agent, LOG, completed, 60 input tokens, $0.000006, provider_response_id set, policy_version 1; request c1eeb942 agent, BLOCK, blocked, 0 tokens, $0, no provider_response_id."
     scope: "POST /v1/chat/completions and GET /v1/models (docs/openai-compatible.md). Adapter over the /api/agent kind:model path: agentBearer -> authenticateAgent/nexora_claim_agent -> runAgentOperation -> executeAgentModel -> runGovernedRequest. No parallel execution path."
     evidence:
       - "tests/openai-compat.test.mjs 33/33 under node --test (bun run test:openai) and bun test; only the Supabase admin client and global fetch are faked."
@@ -694,8 +695,9 @@ verification_session_2026_11_25:
     blocker: "Live proof needs a deploy, an agent with model:invoke on the live host and a configured provider key; then an OpenAI SDK call showing ALLOW with usage, a DLP BLOCK with no provider call, and the persisted request/audit/governance linkage."
   audit_export:
     status: IMPLEMENTED
-    verification_status: NOT_VERIFIED
-    live_proof: "Prepared (P0.3b): .github/workflows/live-openai-export-proof.yml runs scripts/live-openai-export-proof.mjs; expected evidence and SQL readback in docs/proofs/p0-3b-live-openai-export.md. Not yet run live."
+    verification_status: RUNTIME_VERIFIED
+    live_proof: "Prepared (P0.3b): .github/workflows/live-openai-export-proof.yml runs scripts/live-openai-export-proof.mjs; expected evidence and SQL readback in docs/proofs/p0-3b-live-openai-export.md. Run live."
+    live_run_2026_12_02: "Run 46853696784 (2026-12-02 ~09:43Z): requests NDJSON 200, 2 rows, one org_id, X-Nexora-Row-Count matches, contains the allowed row (tokens, provider id) and the blocked row (BLOCK, 0 tokens, $0, no provider id); governance NDJSON 200, 19 rows, one org_id, 3 events for the allowed execution; credential without audit:export 403 permission_denied; org_id query parameter 400; revoked credential 403. SQL readback: exactly 2 audit.export events (requests 2 rows, governance 19 rows), none for the refused calls."
     migration_applied_live: "20261129000100_audit_export_capability applied to Nexora Guard (pivwdmtcfzanrcbpkdqn) 2026-11-29 via apply_migration; read-only SQL: nexora_start_connection and nexora_consent_connection both contain audit:export, neither executable by anon or authenticated; 27 migrations recorded."
     scope: "Console exportRecords server function (Audit Log, Requests, Findings, Execution Control Export button) and GET /api/export with the audit:export agent capability (docs/audit-export.md). Datasets requests, findings, audit, governance (hash-chain fields), executions, execution_events; CSV or NDJSON; UTC [from,to) range of at most 31 days; refused above 50,000 rows; read-only except one audit.export audit event."
     evidence:
