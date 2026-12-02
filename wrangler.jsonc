@@ -1,9 +1,13 @@
 // Merged by Nitro's cloudflare-module preset into .output/server/wrangler.json
-// at build time. Nitro owns `main`, `assets` and `compatibility_flags`
-// (nodejs_compat); only pin the worker identity and runtime date here.
+// at build time. Nitro owns `main` and `assets`, and adds nodejs_compat to
+// `compatibility_flags`; only pin the worker identity, runtime date and flags here.
+// global_fetch_strictly_public: outbound fetch() always goes to the public internet,
+// never to another Worker on this account or zone by internal routing. Without it,
+// fetching a same-account workers.dev host (the MCP proof fixture) fails with 1042.
 // Server secrets are NOT configured here: set them with `wrangler secret put`
 // (see docs/deploy-cloudflare.md).
 {
   "name": "nexora-guard",
   "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
 }
