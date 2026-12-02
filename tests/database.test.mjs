@@ -2589,3 +2589,42 @@ test("P1.9/P1.10: tool risk scores and sequence anomalies read only the caller's
     await db.close();
   }
 });
+
+test("Archived MCP servers free plan slots, and archiving is final", async () => {
+  const db = await migratedDb();
+  try {
+    const org = "00000000-0000-4000-8000-000000002301";
+    const user = "00000000-0000-4000-8000-000000002302";
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [user]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'arc','arc',$2)", [
+      org,
+      user,
+    ]);
+    await db.query(
+      "UPDATE billing_subscriptions SET plan_key='team',status='trialing',trial_ends_at=now()+interval '7 days' WHERE org_id=$1",
+      [org],
+    );
+    const add = (i) =>
+      db.query(
+        "INSERT INTO mcp_servers(org_id,name,url,created_by) VALUES($1,$2,'https://mcp.example.test',$3) RETURNING id",
+        [org, `s${i}`, user],
+      );
+    const ids = [];
+    for (let i = 0; i < 10; i++) ids.push((await add(i)).rows[0].id);
+    await assert.rejects(add(10), /Plan resource limit reached/);
+    // Suspended still counts; archived does not.
+    await db.query("UPDATE mcp_servers SET status='suspended' WHERE id=$1", [ids[0]]);
+    await assert.rejects(add(10), /Plan resource limit reached/);
+    await db.query("UPDATE mcp_servers SET status='archived' WHERE id=$1", [ids[1]]);
+    await add(10);
+    await assert.rejects(add(11), /Plan resource limit reached/);
+    // Final: an archived server cannot be reactivated (which would exceed the limit).
+    for (const status of ["active", "suspended", "draft"])
+      await assert.rejects(
+        db.query("UPDATE mcp_servers SET status=$2 WHERE id=$1", [ids[1], status]),
+        /cannot be reactivated/,
+      );
+  } finally {
+    await db.close();
+  }
+});

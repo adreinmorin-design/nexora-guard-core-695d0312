@@ -1134,7 +1134,7 @@ const toolAdminInput = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("server-status"),
     serverId: z.string().uuid(),
-    status: z.enum(["active", "suspended"]),
+    status: z.enum(["active", "suspended", "archived"]),
   }),
   z.object({
     action: z.literal("tool-status"),
@@ -1177,7 +1177,8 @@ export const manageAgentTools = createServerFn({ method: "POST" })
         .from("mcp_servers")
         .update({ status: data.status })
         .eq("org_id", ws.orgId)
-        .eq("id", data.serverId);
+        .eq("id", data.serverId)
+        .neq("status", "archived"); // archiving is final (also enforced by a trigger)
     if (data.action === "tool-status")
       query = db
         .from("mcp_tools")
