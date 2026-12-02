@@ -52,11 +52,16 @@ function messageText(content: ChatMessage["content"]): string {
 }
 
 /**
- * Deterministic flattening into the pipeline's single prompt. Every role is
- * included so DLP, secret and injection inspection see all supplied text.
+ * Deterministic flattening into the pipeline's single prompt. Every role,
+ * every message `name` and every content part is included, and all messages
+ * are inspected as one text, so DLP, secret and injection inspection see all
+ * supplied text (a value split across messages or parts is joined by the
+ * detectors). The flattened text is exactly what is forwarded.
  */
 export function flattenMessages(messages: ChatMessage[]): string {
-  return messages.map((m) => `[${m.role}]\n${messageText(m.content)}`).join("\n\n");
+  return messages
+    .map((m) => `[${m.role}${m.name ? ` name=${m.name}` : ""}]\n${messageText(m.content)}`)
+    .join("\n\n");
 }
 
 type ErrorBody = { message: string; type: string; code: string | null };

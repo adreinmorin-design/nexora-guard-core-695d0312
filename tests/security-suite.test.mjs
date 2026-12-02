@@ -39,7 +39,8 @@ test("nested and overlapping detections leave no credential fragments", () => {
   const text = "Before password=sk-syntheticCredential01234567890 after";
   assert.equal(redact(text, inspect(text)), "Before [REDACTED:PASSWORD] after");
   const card = "Card 4111 1111 1111 1111 end";
-  assert.equal(redact(card, inspect(card)), "Card [REDACTED:CREDIT_CARD]end");
+  // F2: the card span no longer swallows the following separator.
+  assert.equal(redact(card, inspect(card)), "Card [REDACTED:CREDIT_CARD] end");
   const pem = "-----BEGIN PRIVATE KEY-----\nsynthetic-key-content\n-----END PRIVATE KEY-----";
   assert.equal(redact(pem, inspect(pem)), "[REDACTED:PRIVATE_KEY]");
   const truncated = "-----BEGIN PRIVATE KEY-----\nsynthetic-key-content";

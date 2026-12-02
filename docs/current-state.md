@@ -377,6 +377,48 @@ schema changes, subscription overrides or backend cutover were performed.
   request required with 0 approvals (single maintainer), repository admins and the Lovable app may
   bypass so editor sync keeps working. **DEPLOYED**; enforcement not exercised (**NOT_VERIFIED**).
 
+## 2026-12-01 — DLP overhaul (audit finding F2)
+
+Status: **IMPLEMENTED**, **NOT_VERIFIED** live (branch `claude/dlp-overhaul`, not deployed;
+migration `20261201000900` LIVE APPLY: pending). Evidence: `docs/verification-ledger.yaml`
+`dlp_overhaul_f2`.
+
+- Canonicalization with offset mapping (NFKC, `\p{Cf}`/combining marks dropped, Cyrillic/Greek
+  homoglyphs folded, Unicode digits to ASCII, dashes/spaces folded), compact view (string
+  concatenation, single-character spacing, intra-token line breaks removed), unescaped view
+  (JSON/JS escapes, HTML entities, percent-encoding), bounded decode layers (base64/base64url,
+  hex, reversed tokens; depth 2; 256 KiB budget, overflow reported as `uninspectable_content`).
+- Digit-run scanner with separators collapsed and fragments joined across lines/messages when
+  context is present; Luhn + card network/length; SSN area/group/serial rules (undashed forms need
+  SSN context; part-number context and placeholder numbers suppressed); IBAN mod-97 with country
+  lengths (case-insensitive, spaced); ABA checksum with routing context; IPv4 octet validation,
+  IPv6; obfuscated email.
+- Gitleaks-class secret rules (AWS id + secret near keyword, OpenAI/Anthropic, Stripe, GitHub,
+  Slack tokens and webhooks, Twilio, SendGrid, Google, `nxr_`, `sb_secret_`/`sb_publishable_`,
+  JWT with whitespace, all PEM private keys including ENCRYPTED/DSA/OPENSSH/PGP and DER bodies,
+  credentialed connection strings, password phrases in several languages, high-entropy values
+  near secret keywords) with placeholder and code-reference suppression.
+- Injection checks are scored: strong patterns (override with qualifiers and synonyms, French,
+  Spanish and German overrides, extraction, unrestricted persona, guardrail bypass, exfiltration
+  of a sensitive object to an external target) trigger alone; vocabulary such as "jailbreak" or
+  "you are now" only in combination.
+- Policy engine: restricted classes are BLOCKed unless a matched policy names the class in a
+  `detection_category` condition (block on uncertainty). Code change, applies to every org; no
+  existing policy row is modified. Orgs whose only matching policy was the unconditional
+  Baseline LOG now get BLOCK for these classes.
+- Pipeline: REDACT output re-inspected before reservation (fail closed); previews only from the
+  verified redacted view; responses inspected the same way (residue withholds the output);
+  `/v1` message `name` fields are included in the flattened prompt.
+- Exact-data-match: `org_fingerprint_salts` + `sensitive_value_fingerprints` (HMAC only,
+  service-role writes, members read labels only), `registerSensitiveValue` /
+  `listSensitiveValues` server functions (governance roles, audited). No console UI yet.
+- Residual gaps: paraphrased values ("the card starts with four one…" in prose), custom
+  encodings (rot13, base32, compression), secrets with no known prefix and no nearby keyword,
+  numbers beyond 2^53 in tool JSON (precision lost at parse), a "ticket"/"order" prefix
+  suppresses an unseparated Luhn-valid number without card context, values split over more than
+  one non-separator gap, role markers spoofed inside `/v1` content, and governed-intent
+  objectives are redacted with patterns only (not EDM fingerprints).
+
 ## 2026-12-01 — Security audit fixes (F1, F3–F14)
 
 A read-only audit on 2026-12-01 reported 14 findings. All except F2 (DLP detector evasion,

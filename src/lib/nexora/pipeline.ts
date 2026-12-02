@@ -17,7 +17,12 @@
 
 import { validateProviderIdentifier } from "./provider-evidence";
 import { canonicalVendor, modelKeyVendor } from "./vendors";
-import { inspect, redact, maskPreview, type Detection } from "./dlp";
+import { maskPreview, redactVerified, type Detection } from "./dlp";
+import {
+  inspectWithFingerprints,
+  matchFingerprints,
+  type FingerprintSet,
+} from "./dlp-fingerprints";
 import { evaluate, type Decision, type GovAction, type PolicyRecord } from "./policy-engine";
 import { executeUnderDecision } from "./enforcement";
 import { MAX_OUTPUT_TOKENS, INPUT_OVERHEAD_TOKENS, MAX_PROMPT_CHARS } from "./limits";
@@ -99,6 +104,11 @@ export type GatewayStore = {
    * stopped before the executor ran).
    */
   release(orgId: string, key: string): Promise<void>;
+  /**
+   * The tenant's exact-data-match fingerprints (salted HMACs of registered
+   * sensitive values). Optional: a store without it inspects with patterns only.
+   */
+  listFingerprints?(orgId: string): Promise<FingerprintSet | null>;
 };
 
 export type PipelineTraceEvent = {
@@ -240,6 +250,12 @@ export async function runGovernedRequest(params: {
     }
   }
 
+  // Deterministic inspection (pure) runs before any persistence so every
+  // stored preview, including fail-closed ones, comes from the redacted view.
+  // Patterns plus the tenant's registered exact-data-match fingerprints.
+  const fingerprints = (await store.listFingerprints?.(principal.orgId)) ?? null;
+  const detections = await inspectWithFingerprints(prompt, fingerprints);
+
   const failClosed = async (
     reason: string,
     risk: "high" | "medium" = "medium",
@@ -250,7 +266,7 @@ export async function runGovernedRequest(params: {
       provider: null,
       decision: "BLOCK",
       reason,
-      prompt_preview: maskPreview(prompt, inspect(prompt), 200),
+      prompt_preview: maskPreview(prompt, detections, 200),
       latency_ms: Date.now() - startedAt,
       status: "blocked",
     });
@@ -334,12 +350,15 @@ export async function runGovernedRequest(params: {
     });
     return failClosed(`Provider execution for ${model.provider_vendor} is NOT_CONFIGURED.`);
   }
-  // 2. Deterministic inspection.
-  const detections = inspect(prompt);
+  // 2. Deterministic inspection (computed above).
   // Computed once: the outbound text for a REDACT decision. Redaction tokens
   // can make it longer than the original, so its size is checked before any
-  // reservation and it bounds the cost estimate too.
-  const redactedPrompt = redact(prompt, detections);
+  // reservation and it bounds the cost estimate too. It is re-inspected: a
+  // REDACT whose output still carries a detectable value fails closed.
+  const verifiedRedaction = redactVerified(prompt, detections);
+  const redactedPrompt = verifiedRedaction.text;
+  const redactionClean =
+    verifiedRedaction.clean && (await matchFingerprints(redactedPrompt, fingerprints)).length === 0;
   const injectionCategories = new Set([
     "prompt_injection",
     "system_prompt_extraction",
@@ -458,6 +477,14 @@ export async function runGovernedRequest(params: {
 
   // Pre-dispatch validation happens before any reservation: the adapter would
   // refuse an oversized outbound prompt, so it must never reserve budget.
+  if (finalAction === "REDACT" && !redactionClean) {
+    await trace({
+      stage: "pii",
+      status: "blocked",
+      summary: "Redaction left a detectable value; request blocked before provider egress.",
+    });
+    return failClosed("Redaction could not remove every sensitive value; request blocked.", "high");
+  }
   if (["ALLOW", "LOG", "REDACT"].includes(finalAction)) {
     const outbound = finalAction === "REDACT" ? redactedPrompt : prompt;
     if (outbound.length > MAX_PROMPT_CHARS) {
@@ -641,7 +668,8 @@ export async function runGovernedRequest(params: {
       costUsd = (inputTokens / 1000) * prices[0] + (outputTokens / 1000) * prices[1];
 
       // 7. Responses are governed too.
-      responseDetections = inspect(result.text);
+      // Same canonicalization, decode layers and fingerprints as the request.
+      responseDetections = await inspectWithFingerprints(result.text, fingerprints);
       const responseDecision = evaluate(policies, {
         detections: responseDetections,
         modelKey,
@@ -698,10 +726,19 @@ export async function runGovernedRequest(params: {
         finalAction = "BLOCK";
         finalReason = "Response redaction could not be performed; output withheld.";
       } else if (responseDetections.length > 0) {
-        output = redact(result.text, responseDetections);
-        redactedFlag = true;
-        if (finalAction === "ALLOW" || finalAction === "LOG") finalAction = "REDACT";
-        finalReason = `${finalReason} · response redacted (${responseDetections.length} finding(s))`;
+        const verified = redactVerified(result.text, responseDetections);
+        if (!verified.clean || (await matchFingerprints(verified.text, fingerprints)).length > 0) {
+          // Fail closed: never return a response whose redaction left residue.
+          output = null;
+          status = "response_blocked";
+          finalAction = "BLOCK";
+          finalReason = "Response redaction left a detectable value; output withheld.";
+        } else {
+          output = verified.text;
+          redactedFlag = true;
+          if (finalAction === "ALLOW" || finalAction === "LOG") finalAction = "REDACT";
+          finalReason = `${finalReason} · response redacted (${responseDetections.length} finding(s))`;
+        }
       } else {
         output = result.text;
       }
@@ -831,7 +868,7 @@ export async function runGovernedRequest(params: {
       // Sanitized payload only — never the raw prompt.
       payload: {
         promptPreview: maskPreview(prompt, detections, 200),
-        prompt: redact(prompt, detections),
+        prompt: redactedPrompt,
         modelKey,
         policies,
         ...(principal.kind === "agent" ? { agentId: principal.id } : {}),

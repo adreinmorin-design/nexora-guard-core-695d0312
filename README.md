@@ -166,7 +166,15 @@ Contributors (human or AI) follow [`AGENTS.md`](AGENTS.md).
 - Provider and agent credentials stay on the server; raw agent credentials are shown once and
   stored only as SHA-256 digests.
 - A failure in the database, policy, budget, audit or provider-readiness checks stops dispatch.
-- DLP is heuristic and does not guarantee detection of every sensitive value.
+- DLP is heuristic and does not guarantee detection of every sensitive value. It inspects a
+  canonical view of the text (Unicode normalization, zero-width and homoglyph folding, digits
+  folded to ASCII, separators collapsed), bounded decode layers (base64, hex, percent, JSON/HTML
+  escapes, reversed tokens), validators (Luhn and card networks, SSN rules, IBAN mod-97, ABA),
+  secret rules for common providers and private keys, scored injection checks, and each
+  organization's registered sensitive values (salted HMAC fingerprints). Restricted data (cards,
+  SSNs, bank identifiers, secrets, keys, registered values) is blocked unless a policy names the
+  class; an unconditional logging policy never forwards it. Paraphrased or novel encodings can
+  still pass.
 - Timed-out provider calls keep their budget reservation until reconciled, because the provider
   may still have charged them.
 - Remote MCP calls need a deployment allowlist, an approved tool definition and a per-agent grant.

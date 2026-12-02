@@ -109,10 +109,12 @@ curl https://nexora-guard.adreinmorin.workers.dev/v1/models \
 
 The body is limited to 32 KiB (413 beyond that), the same limit as
 `/api/agent`. Messages are flattened deterministically into the pipeline's
-single prompt, in order, as `[role]\n<text>` blocks separated by a blank line.
-DLP, secret and injection inspection and the policy engine therefore see every
-role's text, including system and assistant messages. The flattened prompt is
-limited to 20,000 characters.
+single prompt, in order, as `[role]\n<text>` blocks (`[role name=<name>]` when
+a message has a `name`) separated by a blank line. DLP, secret and injection
+inspection and the policy engine therefore see every role's text, including
+system and assistant messages and message names, and inspect all messages as
+one text, so a value split across messages or content parts is still
+detected. The flattened prompt is limited to 20,000 characters.
 
 `Idempotency-Key` (a UUID) is optional. When present it is the agent-call
 claim key, the gateway request key and the budget reservation key; a reused

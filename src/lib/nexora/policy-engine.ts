@@ -64,6 +64,37 @@ export type Decision = {
   matchedRules: MatchedRule[];
 };
 
+/**
+ * Restricted data classes (security audit 2026-12-01, F2). A high-confidence
+ * finding in one of these classes is only forwarded when a matched policy
+ * names the class explicitly in a `detection_category` condition (`in` or
+ * `equals`): that condition is the policy's data-class allowlist. An
+ * unconditional policy (such as the seeded "Baseline Traffic Logging" LOG)
+ * never authorizes restricted data; without explicit coverage the decision is
+ * BLOCK (block on uncertainty).
+ */
+export const RESTRICTED_DATA_CLASSES = [
+  "credit_card",
+  "ssn",
+  "iban",
+  "api_key",
+  "private_key",
+  "jwt",
+  "password",
+  "connection_string",
+  "exact_data_match",
+  "uninspectable_content",
+] as const;
+const RESTRICTED_CONFIDENCE = 0.75;
+
+/** Classes a policy explicitly names in a detection_category condition. */
+export function explicitDataClasses(policy: Pick<PolicyRecord, "conditions">): string[] {
+  const conditions = Array.isArray(policy.conditions) ? policy.conditions : [];
+  return conditions
+    .filter((c) => c.field === "detection_category" && (c.op === "in" || c.op === "equals"))
+    .flatMap((c) => asArray(c.value));
+}
+
 /** Deterministic precedence. Never negotiable, never model-decided. */
 const PRECEDENCE: Record<GovAction, number> = {
   BLOCK: 5,
@@ -180,6 +211,29 @@ export function evaluate(policies: PolicyRecord[], ctx: EvaluationContext): Deci
       action: policy.action,
       matched: results.map((r) => r.evidence).filter(Boolean),
     });
+  }
+
+  // Block on uncertainty: restricted classes need explicit policy coverage.
+  const restricted = new Set<string>(RESTRICTED_DATA_CLASSES);
+  const detectedRestricted = [
+    ...new Set(
+      ctx.detections
+        .filter((d) => restricted.has(d.category) && d.confidence >= RESTRICTED_CONFIDENCE)
+        .map((d) => d.category),
+    ),
+  ];
+  const coveringPolicies = ordered.filter((p) => matchedRules.some((r) => r.policyId === p.id));
+  const covered = new Set(coveringPolicies.flatMap((p) => explicitDataClasses(p)));
+  const uncovered = detectedRestricted.filter((c) => !covered.has(c));
+  if (uncovered.length > 0 && matchedRules.length > 0) {
+    return {
+      action: "BLOCK",
+      reason: `Restricted data detected (${uncovered.join(", ")}) and no matched policy explicitly covers it; blocked on uncertainty.`,
+      policyId: null,
+      policyName: null,
+      policyVersion: null,
+      matchedRules,
+    };
   }
 
   if (matchedRules.length === 0) {

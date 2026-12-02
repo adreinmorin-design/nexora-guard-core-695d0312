@@ -44,6 +44,7 @@ run_check "lint" "ESLint" bun run lint
 run_check "typecheck" "TypeScript" bunx tsc --noEmit
 run_check "build" "Production build" bun run build
 run_check "security" "Security tests" bun run test:security
+run_check "dlp" "DLP evasion, false-positive and policy-default tests" bun run test:dlp
 run_check "agents" "Agent integration tests" bun run test:agents
 run_check "providers" "Provider tests" bun run test:providers
 run_check "paddle" "Paddle tests" bun run test:paddle

@@ -5,6 +5,7 @@ import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
 import { writeExecutionEvent } from "./execution-trace.server";
+import { loadFingerprintSet } from "./fingerprints.server";
 import {
   createGovernanceDecisionRecorder,
   createGovernedExecution,
@@ -130,6 +131,11 @@ export function makeStore(context: any, orgId: string): GatewayStore {
     async release(id, key) {
       scoped(id);
       await checked(admin.rpc("nexora_release_reservation", { p_org: id, p_key: key }));
+    },
+    async listFingerprints(id) {
+      scoped(id);
+      // Service role only (migration 20261201000900); a read failure stops the request.
+      return loadFingerprintSet(admin, id);
     },
   };
 }
