@@ -188,9 +188,19 @@ try {
 
   // 2a. Redirecting server: discovery refused, redirect target never contacted.
   const redirectRow = await registerServer(redirectName, `${fixture}/redirect`);
-  const readiness = (await redirectRow.innerText()).includes("ORIGIN_NOT_ALLOWED")
+  // The badge shows a humanized label ("Origin not allowed"); the Discover button is
+  // enabled only when the server reads READY, so it is the source of truth.
+  const rowText = await redirectRow.innerText();
+  const discoverEnabled = await page
+    .getByRole("button", { name: `Discover tools on ${redirectName}` })
+    .isEnabled();
+  const readiness = /origin.?not.?allowed/i.test(rowText)
     ? "ORIGIN_NOT_ALLOWED"
-    : "READY";
+    : /credential.?required/i.test(rowText)
+      ? "CREDENTIAL_REQUIRED"
+      : discoverEnabled
+        ? "READY"
+        : "NOT_READY";
   step("fixture origin allowlisted (MCP_ALLOWED_ORIGINS)", { readiness }, readiness === "READY");
   if (readiness !== "READY") throw new Error("fixture origin is not in MCP_ALLOWED_ORIGINS");
   let before = await stats();
