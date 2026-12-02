@@ -661,8 +661,22 @@ export async function executeTool(
     return finalizeBlocked(evaluated.decision.reason, "DENY_ACTION", invocation.id);
   }
 
+  // P1.10: a tool-call transition this agent has never made (against its 30-day baseline)
+  // goes to human approval. If the baseline cannot be read, fail closed to approval.
+  let sequenceAnomaly = false;
+  if (!approved) {
+    const { data: baseline, error: baselineError } = await db.rpc("nexora_tool_sequence_anomaly", {
+      p_org: orgId,
+      p_agent: agentId,
+      p_tool: tool.id,
+      p_exclude: invocation.id,
+    });
+    sequenceAnomaly = Boolean(baselineError || !baseline || baseline.anomalous);
+  }
+
   if (
     preToolDecision === "REQUIRE_APPROVAL" ||
+    sequenceAnomaly ||
     (!approved && (grant.requires_approval || ["high", "critical"].includes(tool.risk)))
   ) {
     const approval = await checked(
@@ -674,7 +688,9 @@ export async function executeTool(
           action: "mcp.execute",
           target: tool.tool_name,
           risk: tool.risk,
-          reason: "Tool invocation requires human approval.",
+          reason: sequenceAnomaly
+            ? "Tool call is outside this agent's behavior baseline; human approval required."
+            : "Tool invocation requires human approval.",
           idempotency_key: input.idempotencyKey,
           intent_id: intent.id,
           original_execution_id: governed.executionId,

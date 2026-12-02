@@ -537,6 +537,10 @@ function McpToolsSection({ servers }: { servers: any[] }) {
     },
   });
   const tools: any[] = query.data?.tools ?? [];
+  const riskOf = (id: string) => {
+    const r = query.data?.riskScores?.find((s) => s.tool_id === id);
+    return r ? `${r.band} (${r.score}, ${r.invocations} calls/30d)` : "no history";
+  };
   const agents: any[] = query.data?.agents ?? [];
   const grants: any[] = query.data?.grants ?? [];
   const toolName = (id: string) => tools.find((t) => t.id === id)?.remote_name ?? id;
@@ -572,7 +576,7 @@ function McpToolsSection({ servers }: { servers: any[] }) {
         </p>
       )}
       <DataTable
-        columns={["Server", "Tool", "Tool ID", "Capability", "Status", "Action"]}
+        columns={["Server", "Tool", "Tool ID", "Capability", "Observed risk", "Status", "Action"]}
         empty={{
           title: "No discovered tools",
           body: "Discover tools on a ready MCP server above.",
@@ -582,6 +586,7 @@ function McpToolsSection({ servers }: { servers: any[] }) {
           t.remote_name,
           mono(t.id),
           mono(t.required_capability),
+          riskOf(t.id),
           <StatusBadge value={t.status} />,
           <button
             className={secondaryButton}

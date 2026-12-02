@@ -2507,3 +2507,87 @@ test("P1.7: decision labels are role-gated, tenant-checked, append-only; the agg
     await db.close();
   }
 });
+
+test("P1.9/P1.10: tool risk scores and sequence anomalies read only the caller's organization", async () => {
+  const db = await migratedDb();
+  try {
+    const id = (n) => `00000000-0000-4000-8000-0000000019${String(n).padStart(2, "0")}`;
+    const [orgA, orgB, owner, agentA, agentB] = [1, 2, 3, 4, 5].map(id);
+    await db.query("INSERT INTO auth.users(id) VALUES($1)", [owner]);
+    for (const [org, slug] of [
+      [orgA, "p19a"],
+      [orgB, "p19b"],
+    ])
+      await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,$2,$2,$3)", [
+        org,
+        slug,
+        owner,
+      ]);
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status) VALUES($1,$3,'a','a',$5,'active'),($2,$4,'b','b',$5,'active')",
+      [agentA, agentB, orgA, orgB, owner],
+    );
+    const tools = {};
+    for (const [org, name] of [
+      [orgA, "read"],
+      [orgA, "write"],
+      [orgA, "delete"],
+      [orgB, "read"],
+    ]) {
+      const r = await db.query(
+        "INSERT INTO mcp_tools(org_id,tool_name,required_capability) VALUES($1,$2,'tools:invoke') RETURNING id",
+        [org, name],
+      );
+      tools[`${org}:${name}`] = r.rows[0].id;
+    }
+    let seq = 0;
+    const call = (org, agent, tool, decision = "ALLOW", status = "completed") =>
+      db.query(
+        "INSERT INTO tool_invocations(org_id,agent_id,tool_id,idempotency_key,decision,status,created_at) VALUES($1,$2,$3,gen_random_uuid(),$4,$5,now()-make_interval(secs=>$6)) RETURNING id",
+        [org, agent, tool, decision, status, 1000 - seq++],
+      );
+    const [read, write, del] = ["read", "write", "delete"].map((n) => tools[`${orgA}:${n}`]);
+    const anomaly = async (tool, exclude = null) =>
+      (
+        await db.query("SELECT nexora_tool_sequence_anomaly($1,$2,$3,$4) AS a", [
+          orgA,
+          agentA,
+          tool,
+          exclude,
+        ])
+      ).rows[0].a;
+
+    // Learning: under 20 calls nothing is flagged.
+    for (let i = 0; i < 5; i++) await call(orgA, agentA, read);
+    assert.deepEqual(await anomaly(del), { anomalous: false, baseline: "learning", history: 5 });
+    // Baseline: read -> write -> read ... ; the last call is write.
+    for (let i = 0; i < 16; i++) await call(orgA, agentA, i % 2 ? read : write);
+    await call(orgA, agentA, write, "BLOCK", "blocked");
+    assert.equal((await anomaly(read)).anomalous, false); // write -> read seen
+    assert.equal((await anomaly(del)).anomalous, true); // write -> delete never seen
+    // The in-flight invocation is excluded from its own baseline.
+    const current = await call(orgA, agentA, del, "BLOCK", "pending_approval");
+    assert.equal((await anomaly(del, current.rows[0].id)).anomalous, true);
+
+    // Another organization's history never counts, and its tools never score here.
+    for (let i = 0; i < 30; i++) await call(orgB, agentB, tools[`${orgB}:read`]);
+    const scores = (await db.query("SELECT * FROM nexora_tool_risk_scores($1)", [orgA])).rows;
+    assert.deepEqual(scores.map((s) => s.tool_id).sort(), [read, write, del].sort());
+    const byTool = Object.fromEntries(scores.map((s) => [s.tool_id, s]));
+    assert.equal(byTool[del].score, 50); // one call, held for approval
+    assert.equal(byTool[del].band, "high");
+    assert.equal(Number(byTool[write].blocked), 1);
+    assert.equal(byTool[read].band, "low");
+
+    // Service role only.
+    await asAuthenticated(db, owner, async () => {
+      await assert.rejects(
+        db.query("SELECT * FROM nexora_tool_risk_scores($1)", [orgA]),
+        /permission denied/,
+      );
+      await assert.rejects(anomaly(del), /permission denied/);
+    });
+  } finally {
+    await db.close();
+  }
+});

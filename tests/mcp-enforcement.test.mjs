@@ -155,6 +155,8 @@ function createFakeDb(seed) {
           },
           error: null,
         };
+      if (fn === "nexora_tool_sequence_anomaly")
+        return tables.__anomaly ?? { data: { anomalous: false }, error: null };
       if (fn === "nexora_claim_agent") {
         const agent = table("agents").find((a) => a.id === args.p_agent);
         if (!agent || agent.status !== "active")
@@ -560,6 +562,24 @@ test("DENY: high-risk tool without approval stops at approval gate -> zero remot
       assert.equal(db.tables.approvals[0].approval_scope.definitionHash, DEFINITION_HASH);
     },
   );
+});
+
+test("P1.10: a call outside the agent's baseline goes to approval -> zero remote fetches", async () => {
+  for (const anomaly of [
+    { data: { anomalous: true, baseline: "established" }, error: null },
+    { data: null, error: { message: "baseline unavailable" } }, // fail closed
+  ]) {
+    await withSetup({}, async ({ db, server }) => {
+      db.tables.__anomaly = anomaly;
+      const result = await call();
+      assert.equal(result.status, "pending_approval", JSON.stringify(result));
+      assert.equal(server.calls.length, 0);
+      assert.equal(db.tables.approvals.length, 1);
+      assert.match(db.tables.approvals[0].reason, anomaly.data ? /baseline/ : /./);
+      const rpc = db.rpcCalls.find((r) => r.fn === "nexora_tool_sequence_anomaly");
+      assert.equal(rpc.args.p_exclude, db.tables.tool_invocations[0].id);
+    });
+  }
 });
 
 test("DENY: approved definition hash differs from the current tool definition -> zero remote fetches", async () => {
