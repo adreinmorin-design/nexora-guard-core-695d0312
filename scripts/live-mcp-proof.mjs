@@ -10,10 +10,11 @@
 //      discovery on /mcp finds echo, leak and ping; all three are approved, and only
 //      echo and leak are granted to the agent (no per-call approval);
 //   3. the agent calls (via /api/agent):
-//      a. echo with a nonce            -> ALLOW, output has the nonce, 1 echo tools/call;
+//      a. echo (granted)               -> held for human approval, 0 requests to the fixture;
 //      b. ping (approved, not granted) -> blocked, 0 requests to the fixture;
 //      c. echo with a test card number -> BLOCK or REDACT; the card never reaches the fixture;
-//      d. leak                         -> the card in the tool result never reaches the agent;
+//      (an approved call running, and a restricted tool result being redacted, need a
+//      second approver account and are a separate, later proof);
 //   4. the agent is disconnected; echo is then refused with 0 requests to the fixture.
 //
 // Evidence (ids, HTTP statuses, decisions, fixture counter deltas; never the
@@ -252,19 +253,18 @@ try {
   }
   step("echo and leak granted, ping not granted", {}, true);
 
-  // 3a. Allowed call reaches the fixture once and returns the nonce.
-  const nonce = `p03a-${randomUUID().slice(0, 8)}`;
-  const echo = await callTool("echo_allowed", toolIds.echo, { text: nonce }, token);
+  // 3a. Granted high-risk tool: held for human approval before any remote contact.
+  // Discovery marks remote tools high risk and every such call needs a scoped approval
+  // from a different person (no self-approval), so nothing reaches the fixture yet.
+  const echo = await callTool("echo_held", toolIds.echo, { text: "p03a" }, token);
   step(
-    "granted tool call allowed",
+    "granted tool call held for approval with 0 remote requests",
     echo.result,
     echo.result.http === 200 &&
-      echo.result.status === "completed" &&
-      echo.result.decision === "ALLOW" &&
+      echo.result.status === "pending_approval" &&
+      echo.result.decision === "REQUIRE_APPROVAL" &&
       Boolean(echo.result.invocationId && echo.result.executionId) &&
-      echo.output.includes(nonce) &&
-      echo.result.fixture.echoCalls === 1 &&
-      echo.result.fixture.restrictedReceived === 0,
+      echo.result.fixture.requests === 0,
   );
 
   // 3b. Ungranted tool: denied before any remote contact.
@@ -293,17 +293,6 @@ try {
       card.result.fixture.restrictedReceived === 0 &&
       (card.result.decision !== "BLOCK" || card.result.fixture.requests === 0) &&
       !CARD_DIGITS.test(card.output),
-  );
-
-  // 3d. Restricted data in the tool result never reaches the agent.
-  const leak = await callTool("leak_response", toolIds.leak, {}, token);
-  step(
-    "restricted tool result withheld or redacted",
-    leak.result,
-    leak.result.http === 200 &&
-      ["BLOCK", "REDACT"].includes(leak.result.decision) &&
-      leak.result.fixture.leakCalls === 1 &&
-      !CARD_DIGITS.test(leak.output),
   );
 } catch (error) {
   step("run", { error: String(error?.message ?? error).slice(0, 200) }, false);
