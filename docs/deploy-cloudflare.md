@@ -91,6 +91,10 @@ Model providers (set the ones you use):
 
 - `OPENAI_API_KEY` (or `OPEN_AI_PLATFORM_API_KEY`)
 - `ANTHROPIC_API_KEY`
+- `NEXORA_KEY_ENCRYPTION_KEY`: 32 random bytes, base64 (generate with `openssl rand -base64 32`).
+  Needed to store organizations' own provider keys (bring your own key). Set it as a Secret
+  in the Cloudflare dashboard. Keep a copy somewhere safe: stored keys cannot be decrypted without it,
+  and changing it makes every stored key unusable (organizations would add their keys again).
 - `GOOGLE_AI_API_KEY` (or `GEMINI_API_KEY`), also used by the advisory "Summarize failure"
   feature (Gemini `generateContent`; model from optional `FAILURE_SUMMARY_MODEL`, default
   `gemini-flash-lite-latest`). Without it summaries report "not configured".

@@ -297,8 +297,12 @@ function validatePrompt(prompt: string) {
     throw ProviderError.beforeDispatch(413, "Prompt exceeds the gateway input limit.");
 }
 
-async function runOpenAI(model: string, prompt: string): Promise<ProviderResult> {
-  const key = providerKey("openai");
+async function runOpenAI(
+  model: string,
+  prompt: string,
+  keyOverride?: string,
+): Promise<ProviderResult> {
+  const key = keyOverride ?? providerKey("openai");
   if (!key) throw ProviderError.beforeDispatch(503, "OpenAI provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
@@ -333,8 +337,12 @@ async function runOpenAI(model: string, prompt: string): Promise<ProviderResult>
   };
 }
 
-async function runAnthropic(model: string, prompt: string): Promise<ProviderResult> {
-  const key = providerKey("anthropic");
+async function runAnthropic(
+  model: string,
+  prompt: string,
+  keyOverride?: string,
+): Promise<ProviderResult> {
+  const key = keyOverride ?? providerKey("anthropic");
   if (!key) throw ProviderError.beforeDispatch(503, "Anthropic provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
@@ -366,8 +374,12 @@ async function runAnthropic(model: string, prompt: string): Promise<ProviderResu
   };
 }
 
-async function runGoogle(model: string, prompt: string): Promise<ProviderResult> {
-  const key = providerKey("google");
+async function runGoogle(
+  model: string,
+  prompt: string,
+  keyOverride?: string,
+): Promise<ProviderResult> {
+  const key = keyOverride ?? providerKey("google");
   if (!key) throw ProviderError.beforeDispatch(503, "Google provider is NOT_CONFIGURED.");
   validatePrompt(prompt);
   const started = Date.now();
@@ -438,13 +450,18 @@ async function runOpenAiCompatible(
   };
 }
 
+/**
+ * `keyOverride` is an organization's own provider key (native vendors only). Without it the
+ * platform key from the deployment secrets is used; callers must decide which is allowed.
+ */
 export async function executeProviderRequest(
   modelKey: string,
   prompt: string,
+  keyOverride?: string,
 ): Promise<ProviderResult> {
   const vendor = modelKeyVendor(modelKey);
-  if (vendor === "openai") return runOpenAI(modelKey, prompt);
-  if (vendor === "anthropic") return runAnthropic(modelKey, prompt);
-  if (vendor === "google" || vendor === "gemini") return runGoogle(modelKey, prompt);
+  if (vendor === "openai") return runOpenAI(modelKey, prompt, keyOverride);
+  if (vendor === "anthropic") return runAnthropic(modelKey, prompt, keyOverride);
+  if (vendor === "google" || vendor === "gemini") return runGoogle(modelKey, prompt, keyOverride);
   return runOpenAiCompatible(vendor, modelKey, prompt);
 }

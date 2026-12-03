@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { checked, makeStore } from "./gateway.server";
 import { runGovernedRequest } from "./pipeline";
-import { executeProviderRequest, providerReadiness } from "../ai-gateway.server";
+import { executeForOrg, orgCredentialResolver } from "./org-provider-keys.server";
 import { agentBearer, hashCredential } from "./agent-credentials";
 import { canonicalVendor, modelKeyVendor } from "./vendors";
 import type { PolicyRecord } from "./policy-engine";
@@ -357,7 +357,7 @@ export async function executeAgentModel(
           ...(event.detail ? { detail: event.detail } : {}),
           requestId: event.requestId ?? null,
         }),
-      execute: executeProviderRequest,
+      execute: (modelKey, prompt) => executeForOrg(orgId, modelKey, prompt),
     });
 
     const governanceOutcome = legacyActionToPolicyOutcome(outcome.decision);
@@ -502,6 +502,7 @@ export async function runAgentOperation(
  */
 export async function listAgentModels(orgId: string, agentId: string) {
   await activeAgent(orgId, agentId);
+  const credentialState = await orgCredentialResolver(orgId);
   const [models, providers, platform] = await Promise.all([
     checked(
       db
@@ -530,7 +531,7 @@ export async function listAgentModels(orgId: string, agentId: string) {
   );
   return (models as any[]).flatMap((m) => {
     const provider = byId.get(m.provider_id);
-    if (!provider || m.status !== "active" || providerReadiness(provider.vendor) !== "CONFIGURED")
+    if (!provider || m.status !== "active" || credentialState(provider.vendor) !== "CONFIGURED")
       return [];
     const key = String(m.model_key);
     // Same rule as the pipeline's dispatch check (canonical vendor names).

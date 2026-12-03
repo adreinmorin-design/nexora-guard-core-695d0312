@@ -11,6 +11,28 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ## [Unreleased]
 
+### Added
+
+- **Five-minute quickstart.** Point an existing OpenAI SDK app at NEXORA by changing its base URL
+  and see a request with a card number blocked in the console before it reaches a provider.
+- **Public status page.** See which controls are proven on the live service and which are tested
+  only; the page never claims more than the verification record.
+- **Tool calls outside an agent's normal pattern need a human.** NEXORA learns the order in which
+  each agent calls its tools and sends a call it has never made in that order to approval before
+  the tool is contacted.
+- **Observed risk for every MCP tool.** Each tool shows a risk score from your own organization's
+  recent blocks and approvals.
+- **Label governed decisions.** Administrators can mark a decision as a false positive, a confirmed
+  incident and more, using fixed reasons; organizations can opt in to sharing anonymized label
+  totals, published only when at least five organizations contribute.
+- **Compliance evidence report.** An offline tool maps your audit export to SOC 2, ISO/IEC 42001
+  and EU AI Act controls and checks the audit hash chain; it is evidence support, not a
+  certification.
+- **Archive MCP servers.** Archived servers free a slot in your plan; archiving is final.
+- **Bring your own AI provider key.** Organization admins add their own OpenAI, Anthropic or
+  Google key, stored encrypted and never shown again, so model usage is billed by their own
+  provider. New organizations must add a key to run models.
+
 ### Security
 
 - **Much harder to slip sensitive data past inspection.** Card numbers, SSNs, bank details,
