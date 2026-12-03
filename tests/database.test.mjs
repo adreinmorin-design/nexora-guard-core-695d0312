@@ -464,6 +464,15 @@ async function asAuthenticated(db, uid, fn, email = null) {
   }
 }
 
+async function asAnon(db, fn) {
+  await db.exec("SET ROLE anon");
+  try {
+    return await fn();
+  } finally {
+    await db.exec("RESET ROLE");
+  }
+}
+
 const reserveOn = async (db, org, key, cost = 0.01) =>
   (await db.query("SELECT nexora_reserve($1,$2,$3) AS r", [org, key, cost])).rows[0].r;
 
@@ -2624,6 +2633,147 @@ test("Archived MCP servers free plan slots, and archiving is final", async () =>
         db.query("UPDATE mcp_servers SET status=$2 WHERE id=$1", [ids[1], status]),
         /cannot be reactivated/,
       );
+  } finally {
+    await db.close();
+  }
+});
+
+test("BYOK: provider keys are sealed-only, admin-only, tenant-isolated and destroyed on revoke; platform access defaults to deny", async () => {
+  const db = await migratedDb();
+  try {
+    const id = (n) => `00000000-0000-4000-8000-0000000024${String(n).padStart(2, "0")}`;
+    const [orgA, orgB, adminA, adminB, developer] = [1, 2, 3, 4, 5].map(id);
+    for (const u of [adminA, adminB, developer])
+      await db.query("INSERT INTO auth.users(id) VALUES($1)", [u]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'ka','ka',$2)", [
+      orgA,
+      adminA,
+    ]);
+    await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'kb','kb',$2)", [
+      orgB,
+      adminB,
+    ]);
+    for (const [org, user, role] of [
+      [orgA, adminA, "org_admin"],
+      [orgB, adminB, "org_admin"],
+      [orgA, developer, "developer"],
+    ])
+      await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,$3)", [
+        org,
+        user,
+        role,
+      ]);
+
+    // Default deny: organizations created after the migration have no platform access.
+    const access = async (org) =>
+      Number(
+        (await db.query("SELECT count(*) n FROM org_platform_key_access WHERE org_id=$1", [org]))
+          .rows[0].n,
+      );
+    assert.equal(await access(orgA), 0);
+    // Re-running the migration is idempotent and grandfathers organizations that exist then.
+    const sql = await readFile("supabase/migrations/20261203000200_org_provider_keys.sql", "utf8");
+    await db.exec(sql);
+    await db.exec(sql);
+    assert.equal(await access(orgA), 1);
+    assert.equal(await access(orgB), 1);
+    await db.query("DELETE FROM org_platform_key_access WHERE org_id=$1", [orgB]);
+
+    const SEALED = "v1.AAAAAAAAAAAAAAAA.QUJDREVGR0g=";
+    const set = (org, actor, vendor = "openai", value = SEALED, hint = "abcd") =>
+      db.query("SELECT nexora_set_org_provider_key($1,$2,$3,$4,$5) AS id", [
+        org,
+        actor,
+        vendor,
+        value,
+        hint,
+      ]);
+
+    await assert.rejects(set(orgA, developer), /Forbidden/);
+    await assert.rejects(set(orgA, adminB), /Forbidden/); // another tenant's admin
+    await assert.rejects(set(orgA, adminA, "openai", "sk-live-raw-key-value"), /sealed/);
+    await assert.rejects(set(orgA, adminA, "mistral"), /vendor/i);
+    await assert.rejects(set(orgA, adminA, "openai", SEALED, "toolong"), /check/);
+
+    const first = (await set(orgA, adminA)).rows[0].id;
+    const second = (await set(orgA, adminA, "openai", "v1.BBBBBBBBBBBBBBBB.WFla", "wxyz")).rows[0]
+      .id;
+    const rows = (
+      await db.query(
+        "SELECT id, ciphertext, revoked_at FROM org_provider_keys WHERE org_id=$1 ORDER BY created_at",
+        [orgA],
+      )
+    ).rows;
+    assert.equal(rows.length, 2);
+    const old = rows.find((r) => r.id === first);
+    assert.equal(old.ciphertext, null, "a replaced key's ciphertext is destroyed");
+    assert.ok(old.revoked_at);
+    assert.ok(rows.find((r) => r.id === second).ciphertext);
+    // A second active key for the same vendor is impossible.
+    await assert.rejects(
+      db.query(
+        "INSERT INTO org_provider_keys(org_id,vendor,ciphertext,key_hint,created_by) VALUES($1,'openai',$2,'abcd',$3)",
+        [orgA, SEALED, adminA],
+      ),
+      /unique|duplicate/i,
+    );
+
+    // Revoke: admin only, tenant-scoped, destroys the ciphertext.
+    await assert.rejects(
+      db.query("SELECT nexora_revoke_org_provider_key($1,$2,'openai')", [orgA, developer]),
+      /Forbidden/,
+    );
+    await assert.rejects(
+      db.query("SELECT nexora_revoke_org_provider_key($1,$2,'openai')", [orgA, adminB]),
+      /Forbidden/,
+    );
+    assert.equal(
+      (await db.query("SELECT nexora_revoke_org_provider_key($1,$2,'openai') r", [orgA, adminA]))
+        .rows[0].r,
+      true,
+    );
+    assert.equal(
+      (await db.query("SELECT nexora_revoke_org_provider_key($1,$2,'openai') r", [orgA, adminA]))
+        .rows[0].r,
+      false,
+    );
+    assert.equal(
+      Number(
+        (await db.query("SELECT count(*) n FROM org_provider_keys WHERE ciphertext IS NOT NULL"))
+          .rows[0].n,
+      ),
+      0,
+    );
+    // Another organization is untouched by org A's revoke.
+    await set(orgB, adminB);
+    await db.query("SELECT nexora_revoke_org_provider_key($1,$2,'openai')", [orgA, adminA]);
+    assert.equal(
+      Number(
+        (
+          await db.query(
+            "SELECT count(*) n FROM org_provider_keys WHERE org_id=$1 AND ciphertext IS NOT NULL",
+            [orgB],
+          )
+        ).rows[0].n,
+      ),
+      1,
+    );
+
+    // Neither members nor anonymous users can read, write or call anything.
+    for (const asUser of [(fn) => asAuthenticated(db, adminA, fn), (fn) => asAnon(db, fn)]) {
+      await asUser(async () => {
+        await assert.rejects(db.query("SELECT * FROM org_provider_keys"), /permission denied/);
+        await assert.rejects(
+          db.query("SELECT * FROM org_platform_key_access"),
+          /permission denied/,
+        );
+        await assert.rejects(
+          db.query("INSERT INTO org_platform_key_access(org_id) VALUES($1)", [orgB]),
+          /permission denied/,
+        );
+        await assert.rejects(set(orgA, adminA), /permission denied/);
+      });
+    }
   } finally {
     await db.close();
   }

@@ -52,3 +52,23 @@ non-sensitive request to verify access.
 - Keep provider data-retention settings aligned with organizational policy.
 - Set provider-side rate limits below the Nexora budget ceiling where possible.
 - Reconcile ambiguous timeouts before retrying; the upstream call may have been billed.
+
+## Bring your own key (BYOK)
+
+The keys above are the platform's. They are used only for organizations that have been
+granted platform access (`org_platform_key_access`); every other organization, including every
+new one, must add its own OpenAI, Anthropic or Google key under **Models & providers → Your
+provider keys** (organization admins only). Its requests are then billed by its own provider.
+
+- Keys are sealed with AES-256-GCM using the deployment secret `NEXORA_KEY_ENCRYPTION_KEY`
+  before they reach the database, bound to the organization and vendor, and decrypted only at the
+  moment of the provider call. They are never returned, logged or audited (only the vendor and the
+  last four characters). Revoking or replacing a key deletes the ciphertext.
+- An organization's own key is preferred over the platform key. With no own key and no platform
+  access the request is refused before any budget is reserved or provider called.
+- Without `NEXORA_KEY_ENCRYPTION_KEY`, stored keys are ignored (fail closed) and the console says
+  key storage is unavailable.
+- Grant or remove platform access (owner only, service role):
+  `INSERT INTO org_platform_key_access(org_id) VALUES ('<org id>');` or `DELETE FROM ... WHERE org_id = ...`.
+- Only the three native vendors support bring-your-own-key; other OpenAI-compatible vendors still use
+  deployment secrets. The advisory "Summarize failure" feature always uses the platform Google key.

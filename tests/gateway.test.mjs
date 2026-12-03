@@ -594,6 +594,7 @@ function fakeDb(tables, rpcs) {
         insert: (p) => ((state.op = "insert"), (state.payload = p), builder),
         update: (p) => ((state.op = "update"), (state.payload = p), builder),
         eq: (c, v) => (state.filters.push((r) => r[c] === v), builder),
+        is: (c, v) => (state.filters.push((r) => (r[c] ?? null) === v), builder),
         order: () => builder,
         limit: () => builder,
         single: () => ((state.mode = "single"), builder),
@@ -1069,6 +1070,7 @@ test("F1 follow-up: /v1/models lists only active platform catalogue models of th
         },
       ],
       org_members: [{ org_id: org, user_id: "u", role: "org_admin" }],
+      org_platform_key_access: [{ org_id: org }],
       providers: [
         { id: "p", org_id: org, vendor: "openai", status: "active" },
         { id: "g", org_id: org, vendor: "gemini", status: "active" },

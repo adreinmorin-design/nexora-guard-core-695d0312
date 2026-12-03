@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { executeProviderRequest, providerReadiness } from "../ai-gateway.server";
+import { executeForOrg, orgCredentialState } from "./org-provider-keys.server";
 import { runGovernedRequest, type GatewayStore } from "./pipeline";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
@@ -62,7 +62,7 @@ export function makeStore(context: any, orgId: string): GatewayStore {
         ...row,
         provider_vendor: provider.vendor,
         provider_status: provider.status,
-        provider_credential_state: providerReadiness(provider.vendor),
+        provider_credential_state: await orgCredentialState(id, provider.vendor),
         platform:
           platform && platform.model_key === key && platform.status === "active"
             ? {
@@ -362,7 +362,7 @@ export async function runConsoleRequest(
           ...(event.detail ? { detail: event.detail } : {}),
           requestId: event.requestId ?? null,
         }),
-      execute: executeProviderRequest,
+      execute: (modelKey, prompt) => executeForOrg(orgId, modelKey, prompt),
     });
 
     const governanceOutcome = legacyActionToPolicyOutcome(outcome.decision);

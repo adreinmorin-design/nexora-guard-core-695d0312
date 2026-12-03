@@ -396,7 +396,9 @@ export const listCatalog = createServerFn({ method: "POST" })
     ]);
     if (providers.error || models.error || platform.error)
       throw new Error("Catalog could not be loaded.");
-    const { providerCredentialVariable, providerReadiness } = await import("./ai-gateway.server");
+    const { providerCredentialVariable } = await import("./ai-gateway.server");
+    const { orgCredentialResolver } = await import("./nexora/org-provider-keys.server");
+    const providerReadiness = await orgCredentialResolver(ws.orgId);
     const { canonicalVendor, modelKeyVendor } = await import("./nexora/vendors");
     const platformByKey = new Map<string, any>(
       ((platform.data ?? []) as any[]).map((p: any) => [p.model_key, p]),
@@ -802,7 +804,8 @@ export const listControlPlane = createServerFn({ method: "POST" })
         query = query.eq("actor_type", "agent");
         break;
       case "integrations": {
-        const { providerReadiness } = await import("./ai-gateway.server");
+        const { orgCredentialResolver } = await import("./nexora/org-provider-keys.server");
+        const providerReadiness = await orgCredentialResolver(ws.orgId);
         const result = await query;
         if (result.error) throw new Error("Integrations could not be loaded.");
         return {

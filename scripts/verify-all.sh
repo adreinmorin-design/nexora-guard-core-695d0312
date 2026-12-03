@@ -47,6 +47,7 @@ run_check "security" "Security tests" bun run test:security
 run_check "dlp" "DLP evasion, false-positive and policy-default tests" bun run test:dlp
 run_check "agents" "Agent integration tests" bun run test:agents
 run_check "providers" "Provider tests" bun run test:providers
+run_check "byok" "Bring-your-own provider key tests" bun run test:byok
 run_check "paddle" "Paddle tests" bun run test:paddle
 run_check "billing" "Billing tests" bun run test:billing
 run_check "gateway" "Gateway tests" bun run test:gateway

@@ -213,6 +213,8 @@ async function seed({ capabilities = ["model:invoke"] } = {}) {
         status: "active",
       },
     ],
+    // Organizations allowed to use the platform's provider keys (default is deny).
+    org_platform_key_access: [{ org_id: ORG }, { org_id: OTHER_ORG }],
     // Platform catalogue (public.platform_models): the allowlist and price source.
     platform_models: [
       {
