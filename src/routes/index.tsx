@@ -132,6 +132,41 @@ function Landing() {
             </div>
           </div>
         </section>
+
+        <section id="pilot" className="mx-auto max-w-7xl px-6 py-14 lg:px-8">
+          <div className="panel grid gap-6 p-6 lg:grid-cols-[1.2fr_.8fr] lg:items-center lg:p-8">
+            <div>
+              <p className="text-xs font-medium tracking-[0.16em] text-primary uppercase">
+                Pilot program · Open to a small number of design partners
+              </p>
+              <h2 className="mt-3 font-display text-2xl font-semibold">Run a pilot with us</h2>
+              <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                NEXORA is in an early pilot phase. Pilots bring their own AI provider keys, so you
+                keep your own provider billing. We publish exactly what is proven on the live
+                service and what is tested only on the{" "}
+                <Link to="/status" className="underline underline-offset-4">
+                  status page
+                </Link>
+                , and the{" "}
+                <Link to="/docs" className="underline underline-offset-4">
+                  quickstart
+                </Link>{" "}
+                gets a first governed request running in minutes.
+              </p>
+            </div>
+            <div className="space-y-3">
+              <a
+                href="mailto:adreinmorin@gmail.com?subject=NEXORA%20pilot"
+                className="block rounded-md bg-primary px-5 py-2.5 text-center text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              >
+                Email us about a pilot
+              </a>
+              <p className="text-center text-xs text-muted-foreground">
+                adreinmorin@gmail.com · replies are by email
+              </p>
+            </div>
+          </div>
+        </section>
       </main>
 
       <PublicFooter />
