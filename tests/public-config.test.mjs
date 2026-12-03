@@ -187,6 +187,7 @@ test("P2.12: the public status page never claims more than the verification ledg
     ["OpenAI-compatible /v1 endpoint", "openai_compatible_endpoint"],
     ["Audit export (/api/export)", "audit_export"],
     ["Tool risk scores", "tool_risk_scores"],
+    ["Bring-your-own provider keys", "byok_provider_keys"],
     ["Agent behavior baselines → approvals", "agent_behavior_baselines"],
     ["Decision labels and learning consent", "decision_labels_learning_consent"],
     ["Compliance evidence report", "compliance_mapping"],

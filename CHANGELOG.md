@@ -29,6 +29,9 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
   and EU AI Act controls and checks the audit hash chain; it is evidence support, not a
   certification.
 - **Archive MCP servers.** Archived servers free a slot in your plan; archiving is final.
+- **Bring your own AI provider key.** Organization admins add their own OpenAI, Anthropic or
+  Google key, stored encrypted and never shown again, so model usage is billed by their own
+  provider. New organizations must add a key to run models.
 
 ### Security
 

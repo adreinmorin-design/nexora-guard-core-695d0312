@@ -15,6 +15,7 @@ const CONTROLS: Array<[string, "Live-verified" | "Tested, not live-verified", st
     "Migration applied; UI round trip pending",
   ],
   ["Compliance evidence report", "Tested, not live-verified", "scripts/compliance_report.py"],
+  ["Bring-your-own provider keys", "Tested, not live-verified", "Migration pending live apply"],
   ["Tool risk scores", "Tested, not live-verified", "Migration pending live apply"],
   [
     "Agent behavior baselines → approvals",
