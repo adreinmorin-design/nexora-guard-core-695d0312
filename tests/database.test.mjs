@@ -1191,6 +1191,7 @@ test("audit:export capability: start accepts it, consent requires an export role
     for (const m of block.matchAll(/table: "([a-z_]+)"[\s\S]*?columns: \[([\s\S]*?)\]/g))
       datasets[m[1]] = [...m[2].matchAll(/"([a-z_]+)"/g)].map((c) => c[1]);
     assert.deepEqual(Object.keys(datasets).sort(), [
+      "audit_checkpoints",
       "audit_events",
       "execution_events",
       "governance_audit_events",
@@ -2774,6 +2775,257 @@ test("BYOK: provider keys are sealed-only, admin-only, tenant-isolated and destr
         await assert.rejects(set(orgA, adminA), /permission denied/);
       });
     }
+  } finally {
+    await db.close();
+  }
+});
+
+test("Audit evidence: append-only everywhere, signed checkpoints are consistent and per tenant, proof runs recorded, revoked connections archived", async () => {
+  const { createHash } = await import("node:crypto");
+  const db = await migratedDb();
+  try {
+    const id = (n) => `00000000-0000-4000-8000-0000000025${String(n).padStart(2, "0")}`;
+    const [orgA, orgB, adminA, adminB] = [1, 2, 3, 4].map(id);
+    for (const u of [adminA, adminB]) await db.query("INSERT INTO auth.users(id) VALUES($1)", [u]);
+    for (const [org, user, slug] of [
+      [orgA, adminA, "ea"],
+      [orgB, adminB, "eb"],
+    ]) {
+      await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,$2,$2,$3)", [
+        org,
+        slug,
+        user,
+      ]);
+      await db.query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'org_admin')", [
+        org,
+        user,
+      ]);
+    }
+    const hash = (s) => createHash("sha256").update(s).digest("hex");
+    const SIG = "A".repeat(86) + "==";
+
+    // Append n governance events to an organization's chain; returns the hashes.
+    const chains = {};
+    const addEvents = async (org, n) => {
+      const c = (chains[org] ??= { hashes: [], intent: null, execution: null });
+      if (!c.intent) {
+        c.intent = (
+          await db.query(
+            "INSERT INTO intents(org_id,objective_fingerprint) VALUES($1,$2) RETURNING id",
+            [org, "f".repeat(16)],
+          )
+        ).rows[0].id;
+        c.execution = (
+          await db.query(
+            "INSERT INTO governed_executions(org_id,intent_id,trace_id,actor_type) VALUES($1,$2,$3,'user') RETURNING id",
+            [org, c.intent, "a".repeat(32)],
+          )
+        ).rows[0].id;
+      }
+      for (let i = 0; i < n; i++) {
+        const h = hash(`${org}:${c.hashes.length}`);
+        await db.query(
+          "SELECT nexora_append_governance_event($1,gen_random_uuid(),$2,$3,NULL,$4,$5,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'PRE_EXECUTION','ALLOW','r',$6,now(),'v1','{}',$7,$8)",
+          [
+            org,
+            "a".repeat(32),
+            "b".repeat(16),
+            c.execution,
+            c.intent,
+            "c".repeat(64),
+            c.hashes.at(-1) ?? null,
+            h,
+          ],
+        );
+        c.hashes.push(h);
+      }
+      return c.hashes;
+    };
+    const candidates = async () =>
+      (await db.query("SELECT * FROM nexora_checkpoint_candidates()")).rows;
+    const record = (org, position, eventHash, prev, key = "0123456789abcdef") => {
+      const checkpointHash = hash(`${org}:${position}:${eventHash}:${prev}`);
+      return db
+        .query("SELECT nexora_record_checkpoint($1,$2,$3,$4,$5,$6,$7) AS id", [
+          org,
+          position,
+          eventHash,
+          prev,
+          checkpointHash,
+          key,
+          SIG,
+        ])
+        .then((r) => ({ id: r.rows[0].id, checkpointHash }));
+    };
+
+    // 1. Every evidence table is append-only and cannot be truncated, for every role.
+    const evidence = [
+      "audit_events",
+      "governance_audit_events",
+      "intent_lineage_events",
+      "decision_labels",
+      "execution_events",
+      "audit_checkpoints",
+      "proof_runs",
+    ];
+    for (const table of evidence) {
+      const guards = await db.query(
+        `SELECT
+           count(*) FILTER (WHERE p.proname='nexora_reject_audit_mutation' AND (t.tgtype & 27)=27 AND (t.tgtype & 4)=0) AS row_guard,
+           count(*) FILTER (WHERE p.proname='nexora_reject_audit_truncate' AND (t.tgtype & 34)=34 AND (t.tgtype & 1)=0) AS truncate_guard
+         FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+         WHERE t.tgrelid=$1::regclass AND NOT t.tgisinternal`,
+        [`public.${table}`],
+      );
+      assert.equal(Number(guards.rows[0].row_guard), 1, `${table}: update/delete guard`);
+      assert.equal(Number(guards.rows[0].truncate_guard), 1, `${table}: truncate guard`);
+      for (const role of ["anon", "authenticated", "service_role"])
+        for (const privilege of ["UPDATE", "DELETE", "TRUNCATE"])
+          assert.equal(
+            (
+              await db.query("SELECT has_table_privilege($1,$2,$3) AS allowed", [
+                role,
+                `public.${table}`,
+                privilege,
+              ])
+            ).rows[0].allowed,
+            false,
+            `${role} must not ${privilege} ${table}`,
+          );
+      await assert.rejects(db.query(`TRUNCATE public.${table} CASCADE`), /cannot be truncated/);
+    }
+
+    // 2. Candidates, consistency and linking.
+    assert.deepEqual(await candidates(), []);
+    const a = await addEvents(orgA, 5);
+    await addEvents(orgB, 2);
+    const cand = await candidates();
+    assert.equal(cand.length, 2);
+    const candA = cand.find((c) => c.org_id === orgA);
+    assert.equal(Number(candA.chain_position), 5);
+    assert.equal(candA.event_hash, a[4]);
+    assert.equal(candA.previous_checkpoint_hash, null);
+    assert.equal(candA.head_matches, true);
+
+    await assert.rejects(
+      record(orgA, 5, hash("wrong"), null),
+      /does not match the governance chain/,
+    );
+    // Another tenant's position and hash cannot be checkpointed for this organization.
+    await assert.rejects(record(orgB, 5, a[4], null), /does not match the governance chain/);
+    await assert.rejects(record(orgA, 5, a[4], hash("not-a-checkpoint")), /does not link/);
+    const first = await record(orgA, 5, a[4], null);
+    await assert.rejects(record(orgA, 5, a[4], first.checkpointHash), /not newer/);
+    assert.equal((await candidates()).filter((c) => c.org_id === orgA).length, 0);
+
+    // Appended evidence becomes a new candidate that links to the last checkpoint.
+    await addEvents(orgA, 3);
+    const next = (await candidates()).find((c) => c.org_id === orgA);
+    assert.equal(Number(next.chain_position), 8);
+    assert.equal(next.previous_checkpoint_hash, first.checkpointHash);
+    await assert.rejects(record(orgA, 8, next.event_hash, null), /does not link/);
+
+    // A rewritten link between checkpoints is refused, and a tampered head is flagged.
+    await db.exec(
+      "ALTER TABLE governance_audit_events DISABLE TRIGGER governance_audit_events_immutable",
+    );
+    await db.query(
+      "UPDATE governance_audit_events SET previous_event_hash=$1 WHERE org_id=$2 AND chain_position=7",
+      ["f".repeat(64), orgA],
+    );
+    await db.exec(
+      "ALTER TABLE governance_audit_events ENABLE TRIGGER governance_audit_events_immutable",
+    );
+    await assert.rejects(record(orgA, 8, next.event_hash, first.checkpointHash), /chain is broken/);
+    await db.query("UPDATE governance_audit_heads SET event_hash=$1 WHERE org_id=$2", [
+      "e".repeat(64),
+      orgB,
+    ]);
+    assert.equal(
+      (await candidates()).find((c) => c.org_id === orgB).head_matches,
+      false,
+      "a head row that disagrees with the stored event is flagged",
+    );
+
+    // Checkpoints are append-only.
+    await assert.rejects(
+      db.query("UPDATE audit_checkpoints SET key_id='ffffffffffffffff'"),
+      /immutable/,
+    );
+    await assert.rejects(db.query("DELETE FROM audit_checkpoints"), /immutable/);
+    // Format checks: signature and hashes.
+    await assert.rejects(
+      db.query(
+        "INSERT INTO audit_checkpoints(org_id,chain_position,event_hash,checkpoint_hash,key_id,signature) VALUES($1,99,$2,$2,'0123456789abcdef','short')",
+        [orgA, "a".repeat(64)],
+      ),
+      /check/,
+    );
+
+    // Members read only their own organization's checkpoints; nobody else can write or call.
+    await asAuthenticated(db, adminB, async () => {
+      assert.equal((await db.query("SELECT org_id FROM audit_checkpoints")).rows.length, 0);
+      await assert.rejects(
+        db.query(
+          "INSERT INTO audit_checkpoints(org_id,chain_position,event_hash,checkpoint_hash,key_id,signature) VALUES($1,1,$2,$2,'0123456789abcdef',$3)",
+          [orgB, "a".repeat(64), SIG],
+        ),
+        /permission denied/,
+      );
+      await assert.rejects(
+        db.query("SELECT * FROM nexora_checkpoint_candidates()"),
+        /permission denied/,
+      );
+      await assert.rejects(db.query("SELECT * FROM proof_runs"), /permission denied/);
+    });
+    await asAuthenticated(db, adminA, async () => {
+      assert.deepEqual(
+        (await db.query("SELECT org_id FROM audit_checkpoints")).rows.map((r) => r.org_id),
+        [orgA],
+      );
+    });
+    await asAnon(db, async () => {
+      await assert.rejects(db.query("SELECT * FROM audit_checkpoints"), /permission denied/);
+    });
+
+    // 3. Proof runs: idempotent per run, enumerated values, immutable, service role only.
+    await db.query(
+      "INSERT INTO proof_runs(proof,run_id,conclusion,trigger) VALUES('mcp','46997366682','success','schedule')",
+    );
+    await assert.rejects(
+      db.query(
+        "INSERT INTO proof_runs(proof,run_id,conclusion,trigger) VALUES('mcp','46997366682','failure','manual')",
+      ),
+      /unique|duplicate/i,
+    );
+    for (const bad of [
+      "('other','1234567','success','manual')",
+      "('mcp','1234567','maybe','manual')",
+      "('mcp','abc','success','manual')",
+      "('mcp','1234567','success','cron')",
+    ])
+      await assert.rejects(
+        db.query(`INSERT INTO proof_runs(proof,run_id,conclusion,trigger) VALUES${bad}`),
+        /check/,
+      );
+    await assert.rejects(db.query("UPDATE proof_runs SET conclusion='failure'"), /immutable/);
+    await assert.rejects(db.query("DELETE FROM proof_runs"), /immutable/);
+
+    // 4. A revoked connection is archived, loses its credential and frees its plan slot.
+    const agent = id(30);
+    await db.query(
+      "INSERT INTO agents(id,org_id,name,slug,owner_id,status,token_hash,credential_expires_at) VALUES($1,$2,'conn','conn',$3,'active',$4,now()+interval '1 day')",
+      [agent, orgA, adminA, "d".repeat(64)],
+    );
+    await db.query("SELECT nexora_revoke_connection($1,$2,$3)", [orgA, agent, adminA]);
+    const revoked = (await db.query("SELECT status, token_hash FROM agents WHERE id=$1", [agent]))
+      .rows[0];
+    assert.equal(revoked.status, "archived");
+    assert.equal(revoked.token_hash, null);
+    await assert.rejects(
+      db.query("SELECT nexora_revoke_connection($1,$2,$3)", [orgA, agent, adminB]),
+      /Forbidden/,
+    );
   } finally {
     await db.close();
   }

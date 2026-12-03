@@ -10,6 +10,7 @@
     "test:agents": "node --import ./tests/resolve-ts.mjs --test tests/agent-integration.test.mjs",
     "test:providers": "node --import ./tests/resolve-ts.mjs --test tests/providers.test.mjs",
     "test:byok": "node --import ./tests/resolve-ts.mjs --test tests/byok.test.mjs",
+    "test:checkpoints": "node --import ./tests/resolve-ts.mjs --test tests/checkpoints.test.mjs",
     "test:paddle": "node --import ./tests/resolve-ts.mjs --test tests/paddle.test.mjs",
     "test:billing": "node --import ./tests/resolve-ts.mjs --test tests/billing.test.mjs",
     "test:gateway": "node --import ./tests/resolve-ts.mjs --test tests/gateway.test.mjs",

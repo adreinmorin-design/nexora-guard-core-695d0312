@@ -8,6 +8,8 @@ name: Live OpenAI and Export Proof
 # (ids, statuses, decisions, usage, row counts; no credential, prompt, output or row
 # content) is uploaded; SQL readback: docs/proofs/p0-3b-live-openai-export.md.
 on:
+  schedule:
+    - cron: "27 5 * * *"
   workflow_dispatch:
     inputs:
       model:
@@ -107,3 +109,15 @@ jobs:
           path: live-openai-export-proof.json
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Report result to the status page
+        if: always() && (job.status == 'success' || job.status == 'failure')
+        continue-on-error: true
+        shell: bash
+        env:
+          NEXORA_OPS_SECRET: ${{ secrets.NEXORA_OPS_SECRET }}
+          PROOF: openai_export
+          RUN_ID: ${{ github.run_id }}
+          CONCLUSION: ${{ job.status }}
+          TRIGGER: ${{ github.event_name }}
+        run: node scripts/report-proof-run.mjs

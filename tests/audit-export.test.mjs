@@ -230,6 +230,18 @@ function datasetRow(dataset, org, n, at = IN_RANGE) {
         summary: `stage ${tag}`,
         detail: {},
       };
+    case "checkpoints":
+      return {
+        org_id: org,
+        id: `chk-${tag}`,
+        chain_position: n,
+        event_hash: "a".repeat(64),
+        previous_checkpoint_hash: null,
+        checkpoint_hash: "b".repeat(64),
+        key_id: "0123456789abcdef",
+        signature: "c2ln",
+        signed_at: at,
+      };
   }
   throw new Error("unknown dataset " + dataset);
 }

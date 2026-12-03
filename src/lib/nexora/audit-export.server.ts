@@ -190,6 +190,23 @@ export const EXPORT_DATASETS = {
       "created_at",
     ],
   },
+  checkpoints: {
+    table: "audit_checkpoints",
+    timeColumn: "signed_at",
+    order: ["chain_position"],
+    // Everything needed by scripts/verify-checkpoints.mjs; no secrets (signatures are public).
+    columns: [
+      "id",
+      "org_id",
+      "chain_position",
+      "event_hash",
+      "previous_checkpoint_hash",
+      "checkpoint_hash",
+      "key_id",
+      "signature",
+      "signed_at",
+    ],
+  },
 } as const satisfies Record<string, DatasetSpec>;
 
 export type ExportDataset = keyof typeof EXPORT_DATASETS;

@@ -8,6 +8,8 @@ name: Live Agent Proof
 # Evidence (ids, HTTP statuses, decisions, usage; no credential or prompt text) is
 # uploaded as an artifact; see docs/proofs/p0-2-live-agent-path.md for the SQL readback.
 on:
+  schedule:
+    - cron: "41 3 * * *"
   workflow_dispatch:
     inputs:
       model:
@@ -106,3 +108,15 @@ jobs:
           path: live-agent-proof.json
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Report result to the status page
+        if: always() && (job.status == 'success' || job.status == 'failure')
+        continue-on-error: true
+        shell: bash
+        env:
+          NEXORA_OPS_SECRET: ${{ secrets.NEXORA_OPS_SECRET }}
+          PROOF: agent
+          RUN_ID: ${{ github.run_id }}
+          CONCLUSION: ${{ job.status }}
+          TRIGGER: ${{ github.event_name }}
+        run: node scripts/report-proof-run.mjs

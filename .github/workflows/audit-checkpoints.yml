@@ -1,0 +1,47 @@
+name: Audit Checkpoints
+
+# Hourly: asks the deployed Worker to sign a checkpoint of every organization's audit
+# chain head (docs/audit-checkpoints.md). The Worker verifies the chain first and returns
+# 409 when it finds tampering, which fails this run. GitHub's cron is best-effort and
+# may be delayed.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-checkpoints
+  cancel-in-progress: false
+
+jobs:
+  checkpoint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request checkpoints
+        shell: bash
+        env:
+          NEXORA_OPS_SECRET: ${{ secrets.NEXORA_OPS_SECRET }}
+          TARGET_HOST: ${{ vars.NEXORA_HOST }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NEXORA_OPS_SECRET" ] || [ -z "$TARGET_HOST" ]; then
+            echo "::error::The NEXORA_OPS_SECRET secret and the NEXORA_HOST variable are required."
+            exit 1
+          fi
+          base="${TARGET_HOST%/}"
+          case "$base" in
+            https://*) ;;
+            http://*) echo "::error::NEXORA_HOST must use https."; exit 1 ;;
+            *) base="https://$base" ;;
+          esac
+          status=$(curl -sS -o response.json -w '%{http_code}' -X POST \
+            -H "authorization: Bearer $NEXORA_OPS_SECRET" -H 'content-type: application/json' \
+            -d '{}' "$base/api/ops/checkpoints")
+          echo "HTTP $status"
+          cat response.json
+          echo
+          [ "$status" = "200" ]
