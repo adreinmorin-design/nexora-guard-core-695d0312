@@ -13,7 +13,13 @@ import { exportRecords } from "@/lib/nexora.functions";
 
 // Mirrors EXPORT_DATASETS in audit-export.server.ts (server-only module).
 type ExportDataset =
-  "audit" | "requests" | "findings" | "governance" | "executions" | "execution_events";
+  | "audit"
+  | "requests"
+  | "findings"
+  | "governance"
+  | "executions"
+  | "execution_events"
+  | "checkpoints";
 
 const DATASETS: Array<{ value: ExportDataset; label: string }> = [
   { value: "audit", label: "Audit log" },
@@ -22,6 +28,7 @@ const DATASETS: Array<{ value: ExportDataset; label: string }> = [
   { value: "governance", label: "Governance decisions (hash chain)" },
   { value: "executions", label: "Governed executions" },
   { value: "execution_events", label: "Execution stage events" },
+  { value: "checkpoints", label: "Signed audit checkpoints" },
 ];
 
 const day = (offset: number) => {

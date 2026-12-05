@@ -9,10 +9,13 @@ name: Live MCP Proof
 # deltas; no credential or tool output) is uploaded as an artifact; see
 # docs/proofs/p0-3a-live-mcp-path.md for the SQL readback.
 on:
+  schedule:
+    - cron: "13 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: live-mcp-proof
@@ -106,3 +109,14 @@ jobs:
           path: live-mcp-proof.json
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Report result to the status page
+        if: always() && (job.status == 'success' || job.status == 'failure')
+        continue-on-error: true
+        shell: bash
+        env:
+          PROOF: mcp
+          RUN_ID: ${{ github.run_id }}
+          CONCLUSION: ${{ job.status }}
+          TRIGGER: ${{ github.event_name }}
+        run: node scripts/report-proof-run.mjs

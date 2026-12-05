@@ -27,6 +27,7 @@ import { Route as AuthenticatedExecutionControlRouteImport } from './routes/_aut
 import { Route as AuthenticatedIntegrationsRouteImport } from './routes/_authenticated/integrations'
 import { Route as AuthenticatedOverviewRouteImport } from './routes/_authenticated/overview'
 import { Route as ApiAgentRouteImport } from './routes/api.agent'
+import { Route as ApiCheckpointKeyRouteImport } from './routes/api.checkpoint-key'
 import { Route as ApiExportRouteImport } from './routes/api.export'
 import { Route as ApiMcpRouteImport } from './routes/api.mcp'
 import { Route as V1ModelsRouteImport } from './routes/v1.models'
@@ -46,6 +47,8 @@ import { Route as AuthenticatedSecurityFindingsRouteImport } from './routes/_aut
 import { Route as ApiAgentConnectRouteImport } from './routes/api.agent.connect'
 import { Route as ApiAgentInventoryRouteImport } from './routes/api.agent.inventory'
 import { Route as ApiAgentTokenRouteImport } from './routes/api.agent.token'
+import { Route as ApiOpsCheckpointsRouteImport } from './routes/api.ops.checkpoints'
+import { Route as ApiOpsProofRunsRouteImport } from './routes/api.ops.proof-runs'
 import { Route as ApiPaddleWebhookRouteImport } from './routes/api.paddle.webhook'
 import { Route as V1ChatCompletionsRouteImport } from './routes/v1.chat.completions'
 
@@ -140,6 +143,11 @@ const AuthenticatedOverviewRoute = AuthenticatedOverviewRouteImport.update({
 const ApiAgentRoute = ApiAgentRouteImport.update({
   id: '/api/agent',
   path: '/api/agent',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCheckpointKeyRoute = ApiCheckpointKeyRouteImport.update({
+  id: '/api/checkpoint-key',
+  path: '/api/checkpoint-key',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiExportRoute = ApiExportRouteImport.update({
@@ -248,6 +256,16 @@ const ApiAgentTokenRoute = ApiAgentTokenRouteImport.update({
   path: '/token',
   getParentRoute: () => ApiAgentRoute,
 } as any)
+const ApiOpsCheckpointsRoute = ApiOpsCheckpointsRouteImport.update({
+  id: '/api/ops/checkpoints',
+  path: '/api/ops/checkpoints',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOpsProofRunsRoute = ApiOpsProofRunsRouteImport.update({
+  id: '/api/ops/proof-runs',
+  path: '/api/ops/proof-runs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPaddleWebhookRoute = ApiPaddleWebhookRouteImport.update({
   id: '/api/paddle/webhook',
   path: '/api/paddle/webhook',
@@ -277,6 +295,7 @@ export interface FileRoutesByFullPath {
   '/integrations': typeof AuthenticatedIntegrationsRoute
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
+  '/api/checkpoint-key': typeof ApiCheckpointKeyRoute
   '/api/export': typeof ApiExportRoute
   '/api/mcp': typeof ApiMcpRoute
   '/v1/models': typeof V1ModelsRoute
@@ -296,6 +315,8 @@ export interface FileRoutesByFullPath {
   '/api/agent/connect': typeof ApiAgentConnectRoute
   '/api/agent/inventory': typeof ApiAgentInventoryRoute
   '/api/agent/token': typeof ApiAgentTokenRoute
+  '/api/ops/checkpoints': typeof ApiOpsCheckpointsRoute
+  '/api/ops/proof-runs': typeof ApiOpsProofRunsRoute
   '/api/paddle/webhook': typeof ApiPaddleWebhookRoute
   '/v1/chat/completions': typeof V1ChatCompletionsRoute
 }
@@ -317,6 +338,7 @@ export interface FileRoutesByTo {
   '/integrations': typeof AuthenticatedIntegrationsRoute
   '/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
+  '/api/checkpoint-key': typeof ApiCheckpointKeyRoute
   '/api/export': typeof ApiExportRoute
   '/api/mcp': typeof ApiMcpRoute
   '/v1/models': typeof V1ModelsRoute
@@ -336,6 +358,8 @@ export interface FileRoutesByTo {
   '/api/agent/connect': typeof ApiAgentConnectRoute
   '/api/agent/inventory': typeof ApiAgentInventoryRoute
   '/api/agent/token': typeof ApiAgentTokenRoute
+  '/api/ops/checkpoints': typeof ApiOpsCheckpointsRoute
+  '/api/ops/proof-runs': typeof ApiOpsProofRunsRoute
   '/api/paddle/webhook': typeof ApiPaddleWebhookRoute
   '/v1/chat/completions': typeof V1ChatCompletionsRoute
 }
@@ -359,6 +383,7 @@ export interface FileRoutesById {
   '/_authenticated/integrations': typeof AuthenticatedIntegrationsRoute
   '/_authenticated/overview': typeof AuthenticatedOverviewRoute
   '/api/agent': typeof ApiAgentRouteWithChildren
+  '/api/checkpoint-key': typeof ApiCheckpointKeyRoute
   '/api/export': typeof ApiExportRoute
   '/api/mcp': typeof ApiMcpRoute
   '/v1/models': typeof V1ModelsRoute
@@ -378,6 +403,8 @@ export interface FileRoutesById {
   '/api/agent/connect': typeof ApiAgentConnectRoute
   '/api/agent/inventory': typeof ApiAgentInventoryRoute
   '/api/agent/token': typeof ApiAgentTokenRoute
+  '/api/ops/checkpoints': typeof ApiOpsCheckpointsRoute
+  '/api/ops/proof-runs': typeof ApiOpsProofRunsRoute
   '/api/paddle/webhook': typeof ApiPaddleWebhookRoute
   '/v1/chat/completions': typeof V1ChatCompletionsRoute
 }
@@ -401,6 +428,7 @@ export interface FileRouteTypes {
     | '/integrations'
     | '/overview'
     | '/api/agent'
+    | '/api/checkpoint-key'
     | '/api/export'
     | '/api/mcp'
     | '/v1/models'
@@ -420,6 +448,8 @@ export interface FileRouteTypes {
     | '/api/agent/connect'
     | '/api/agent/inventory'
     | '/api/agent/token'
+    | '/api/ops/checkpoints'
+    | '/api/ops/proof-runs'
     | '/api/paddle/webhook'
     | '/v1/chat/completions'
   fileRoutesByTo: FileRoutesByTo
@@ -441,6 +471,7 @@ export interface FileRouteTypes {
     | '/integrations'
     | '/overview'
     | '/api/agent'
+    | '/api/checkpoint-key'
     | '/api/export'
     | '/api/mcp'
     | '/v1/models'
@@ -460,6 +491,8 @@ export interface FileRouteTypes {
     | '/api/agent/connect'
     | '/api/agent/inventory'
     | '/api/agent/token'
+    | '/api/ops/checkpoints'
+    | '/api/ops/proof-runs'
     | '/api/paddle/webhook'
     | '/v1/chat/completions'
   id:
@@ -482,6 +515,7 @@ export interface FileRouteTypes {
     | '/_authenticated/integrations'
     | '/_authenticated/overview'
     | '/api/agent'
+    | '/api/checkpoint-key'
     | '/api/export'
     | '/api/mcp'
     | '/v1/models'
@@ -501,6 +535,8 @@ export interface FileRouteTypes {
     | '/api/agent/connect'
     | '/api/agent/inventory'
     | '/api/agent/token'
+    | '/api/ops/checkpoints'
+    | '/api/ops/proof-runs'
     | '/api/paddle/webhook'
     | '/v1/chat/completions'
   fileRoutesById: FileRoutesById
@@ -516,9 +552,12 @@ export interface RootRouteChildren {
   StatusRoute: typeof StatusRoute
   TermsRoute: typeof TermsRoute
   ApiAgentRoute: typeof ApiAgentRouteWithChildren
+  ApiCheckpointKeyRoute: typeof ApiCheckpointKeyRoute
   ApiExportRoute: typeof ApiExportRoute
   ApiMcpRoute: typeof ApiMcpRoute
   V1ModelsRoute: typeof V1ModelsRoute
+  ApiOpsCheckpointsRoute: typeof ApiOpsCheckpointsRoute
+  ApiOpsProofRunsRoute: typeof ApiOpsProofRunsRoute
   ApiPaddleWebhookRoute: typeof ApiPaddleWebhookRoute
   V1ChatCompletionsRoute: typeof V1ChatCompletionsRoute
 }
@@ -649,6 +688,13 @@ declare module '@tanstack/react-router' {
       path: '/api/agent'
       fullPath: '/api/agent'
       preLoaderRoute: typeof ApiAgentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/checkpoint-key': {
+      id: '/api/checkpoint-key'
+      path: '/api/checkpoint-key'
+      fullPath: '/api/checkpoint-key'
+      preLoaderRoute: typeof ApiCheckpointKeyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/export': {
@@ -784,6 +830,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAgentTokenRouteImport
       parentRoute: typeof ApiAgentRoute
     }
+    '/api/ops/checkpoints': {
+      id: '/api/ops/checkpoints'
+      path: '/api/ops/checkpoints'
+      fullPath: '/api/ops/checkpoints'
+      preLoaderRoute: typeof ApiOpsCheckpointsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/ops/proof-runs': {
+      id: '/api/ops/proof-runs'
+      path: '/api/ops/proof-runs'
+      fullPath: '/api/ops/proof-runs'
+      preLoaderRoute: typeof ApiOpsProofRunsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/paddle/webhook': {
       id: '/api/paddle/webhook'
       path: '/api/paddle/webhook'
@@ -879,9 +939,12 @@ const rootRouteChildren: RootRouteChildren = {
   StatusRoute: StatusRoute,
   TermsRoute: TermsRoute,
   ApiAgentRoute: ApiAgentRouteWithChildren,
+  ApiCheckpointKeyRoute: ApiCheckpointKeyRoute,
   ApiExportRoute: ApiExportRoute,
   ApiMcpRoute: ApiMcpRoute,
   V1ModelsRoute: V1ModelsRoute,
+  ApiOpsCheckpointsRoute: ApiOpsCheckpointsRoute,
+  ApiOpsProofRunsRoute: ApiOpsProofRunsRoute,
   ApiPaddleWebhookRoute: ApiPaddleWebhookRoute,
   V1ChatCompletionsRoute: V1ChatCompletionsRoute,
 }
