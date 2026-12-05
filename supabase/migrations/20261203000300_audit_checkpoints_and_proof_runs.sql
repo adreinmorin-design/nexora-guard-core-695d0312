@@ -3,7 +3,7 @@
 --
 -- LIVE APPLY: pending; applied by the session owner via the Supabase connector.
 -- The Worker also needs NEXORA_CHECKPOINT_SIGNING_KEY (Ed25519, PKCS8 base64) and
--- NEXORA_OPS_SECRET before checkpoints can be signed or proof runs recorded.
+-- a GitHub identity token from this repository's workflows before checkpoints can be signed or proof runs recorded.
 --
 -- 1. Evidence immutability. execution_events joins audit_events, governance_audit_events,
 --    intent_lineage_events and decision_labels as an append-only table (row UPDATE/DELETE

@@ -42,6 +42,14 @@ node scripts/verify-checkpoints.mjs --key key.json --checkpoints checkpoints.ndj
 Exit 0 means every signature, hash and checkpoint-to-checkpoint link is valid and the signed
 event hashes match the exported chain.
 
+## How the scheduled jobs authenticate
+
+There is no shared secret. Each workflow requests GitHub's short-lived OIDC identity token
+(audience `nexora-ops`) and the Worker verifies it against GitHub's published keys. A token is
+accepted only for this repository, from the `main` branch, for a `schedule` or `workflow_dispatch`
+run of a workflow in this repository. Anything else, or an unreachable key set, is refused.
+Set `NEXORA_OPS_GITHUB_REPOSITORY` only if the repository is renamed.
+
 ## Limits (stated plainly)
 
 - Anyone who holds the signing key AND the database could re-sign a rewritten history. Keep the

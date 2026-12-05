@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: audit-checkpoints
@@ -24,12 +25,11 @@ jobs:
       - name: Request checkpoints
         shell: bash
         env:
-          NEXORA_OPS_SECRET: ${{ secrets.NEXORA_OPS_SECRET }}
           TARGET_HOST: ${{ vars.NEXORA_HOST }}
         run: |
           set -euo pipefail
-          if [ -z "$NEXORA_OPS_SECRET" ] || [ -z "$TARGET_HOST" ]; then
-            echo "::error::The NEXORA_OPS_SECRET secret and the NEXORA_HOST variable are required."
+          if [ -z "$TARGET_HOST" ]; then
+            echo "::error::The NEXORA_HOST repository variable is required."
             exit 1
           fi
           base="${TARGET_HOST%/}"
@@ -38,8 +38,11 @@ jobs:
             http://*) echo "::error::NEXORA_HOST must use https."; exit 1 ;;
             *) base="https://$base" ;;
           esac
+          id_token=$(curl -sS -H "authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=nexora-ops" | jq -r .value)
+          echo "::add-mask::$id_token"
           status=$(curl -sS -o response.json -w '%{http_code}' -X POST \
-            -H "authorization: Bearer $NEXORA_OPS_SECRET" -H 'content-type: application/json' \
+            -H "authorization: Bearer $id_token" -H 'content-type: application/json' \
             -d '{}' "$base/api/ops/checkpoints")
           echo "HTTP $status"
           cat response.json

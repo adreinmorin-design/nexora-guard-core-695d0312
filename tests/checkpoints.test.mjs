@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { installModuleStubs } from "./module-stubs.mjs";
 
 await installModuleStubs();
@@ -12,7 +12,32 @@ const verifier = await import("../scripts/verify-checkpoints.mjs");
 
 const ORG = "00000000-0000-4000-8000-0000000c1001";
 const H = (c) => c.repeat(64);
-const SECRET = "o".repeat(40);
+const REPO = "adreinmorin-design/nexora-guard-core-695d0312";
+const NOW_MS = Date.parse("2026-12-05T12:00:00Z");
+const gh = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const other = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const b64u = (v) =>
+  Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
+function ghToken(over = {}, { kid = "k1", key = gh.privateKey, alg = "RS256" } = {}) {
+  const claims = {
+    iss: "https://token.actions.githubusercontent.com",
+    aud: "nexora-ops",
+    repository: REPO,
+    ref: "refs/heads/main",
+    event_name: "schedule",
+    job_workflow_ref: `${REPO}/.github/workflows/audit-checkpoints.yml@refs/heads/main`,
+    exp: NOW_MS / 1000 + 300,
+    nbf: NOW_MS / 1000 - 60,
+    ...over,
+  };
+  const body = `${b64u({ alg, kid, typ: "JWT" })}.${b64u(claims)}`;
+  return `${body}.${nodeSign("sha256", Buffer.from(body), key).toString("base64url")}`;
+}
+const jwk = gh.publicKey.export({ format: "jwk" });
+const AUTH = {
+  fetchJwks: async () => [{ ...jwk, kid: "k1" }],
+  now: () => NOW_MS,
+};
 
 function newKey() {
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -190,7 +215,7 @@ test("a database refusal (broken chain or inconsistent checkpoint) is a finding,
 
 // ---- the ops endpoints --------------------------------------------------------------------
 
-const post = (path, body, token = SECRET, method = "POST") =>
+const post = (path, body, token = ghToken(), method = "POST") =>
   new Request(`https://app.example${path}`, {
     method,
     headers: {
@@ -200,31 +225,52 @@ const post = (path, body, token = SECRET, method = "POST") =>
     body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
   });
 
-test("DENY: ops endpoints refuse when unconfigured, unauthenticated, wrong, or the wrong method", async () => {
-  const key = newKey();
-  process.env.NEXORA_CHECKPOINT_SIGNING_KEY = key;
+test("DENY: ops endpoints refuse every token that is not this repository's main-branch GitHub identity", async () => {
+  process.env.NEXORA_CHECKPOINT_SIGNING_KEY = newKey();
   const calls = fakeRpc([candidate()]);
-  delete process.env.NEXORA_OPS_SECRET;
-  assert.equal((await ops.handleCheckpointRun(post("/api/ops/checkpoints"))).status, 503);
-  process.env.NEXORA_OPS_SECRET = "short";
-  assert.equal((await ops.handleCheckpointRun(post("/api/ops/checkpoints"))).status, 503);
-  process.env.NEXORA_OPS_SECRET = SECRET;
-  assert.equal((await ops.handleCheckpointRun(post("/api/ops/checkpoints", {}, null))).status, 401);
-  assert.equal(
-    (await ops.handleCheckpointRun(post("/api/ops/checkpoints", {}, "x".repeat(40)))).status,
-    401,
-  );
-  assert.equal(
-    (await ops.handleCheckpointRun(post("/api/ops/checkpoints", {}, SECRET, "GET"))).status,
-    405,
-  );
+  const run = async (token, method = "POST", auth = AUTH) =>
+    (await ops.handleCheckpointRun(post("/api/ops/checkpoints", {}, token, method), auth)).status;
+  const bad = {
+    "no token": null,
+    "random string": "x".repeat(40),
+    "not a jwt": "a.b",
+    "signed by another key": ghToken({}, { key: other.privateKey }),
+    "unknown key id": ghToken({}, { kid: "other" }),
+    "alg none": ghToken({}, { alg: "none" }),
+    expired: ghToken({ exp: NOW_MS / 1000 - 600 }),
+    "not yet valid": ghToken({ nbf: NOW_MS / 1000 + 600 }),
+    "wrong audience": ghToken({ aud: "something-else" }),
+    "wrong issuer": ghToken({ iss: "https://evil.example" }),
+    "other repository": ghToken({ repository: "someone/else" }),
+    "branch run": ghToken({
+      ref: "refs/heads/feature",
+      job_workflow_ref: `${REPO}/.github/workflows/x.yml@refs/heads/feature`,
+    }),
+    "pull request event": ghToken({ event_name: "pull_request" }),
+    "workflow outside this repo": ghToken({
+      job_workflow_ref: "someone/else/.github/workflows/x.yml@refs/heads/main",
+    }),
+    "no expiry": ghToken({ exp: undefined }),
+  };
+  for (const [name, token] of Object.entries(bad)) assert.equal(await run(token), 401, name);
+  assert.equal(await run(ghToken(), "GET"), 405);
   assert.equal(calls.length, 0, "no database call before authorization");
-  assert.equal((await ops.handleCheckpointRun(post("/api/ops/checkpoints"))).status, 200);
-  assert.equal(calls.filter((c) => c.fn === "nexora_record_checkpoint").length, 1);
+  // GitHub's keys cannot be fetched: fail closed.
+  const down = {
+    ...AUTH,
+    fetchJwks: async () => {
+      throw new Error("down");
+    },
+  };
+  assert.equal(await run(ghToken(), "POST", down), 503);
+  assert.equal(calls.length, 0);
+  // Both trigger kinds from main are accepted.
+  assert.equal(await run(ghToken()), 200);
+  assert.equal(await run(ghToken({ event_name: "workflow_dispatch" })), 200);
+  assert.equal(calls.filter((c) => c.fn === "nexora_record_checkpoint").length, 2);
 });
 
 test("proof runs: strict validation, idempotent, and only after authorization", async () => {
-  process.env.NEXORA_OPS_SECRET = SECRET;
   const inserts = [];
   let failWith = null;
   globalThis.__nexoraTestSupabaseAdmin = {
@@ -237,7 +283,8 @@ test("proof runs: strict validation, idempotent, and only after authorization", 
   };
   const good = { proof: "mcp", run_id: "46997366682", conclusion: "success", trigger: "schedule" };
   assert.equal(
-    (await ops.handleProofRun(post("/api/ops/proof-runs", good, "x".repeat(40)))).status,
+    (await ops.handleProofRun(post("/api/ops/proof-runs", good, ghToken({ aud: "x" })), AUTH))
+      .status,
     401,
   );
   assert.equal(inserts.length, 0);
@@ -248,14 +295,14 @@ test("proof runs: strict validation, idempotent, and only after authorization", 
     { ...good, extra: "x" },
     {},
   ])
-    assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", bad))).status, 400);
+    assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", bad), AUTH)).status, 400);
   assert.equal(inserts.length, 0, "invalid reports are never stored");
-  assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", good))).status, 200);
+  assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", good), AUTH)).status, 200);
   assert.equal(inserts.length, 1);
   failWith = { code: "23505" };
-  assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", good))).status, 200);
+  assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", good), AUTH)).status, 200);
   failWith = { code: "XX000" };
-  assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", good))).status, 502);
+  assert.equal((await ops.handleProofRun(post("/api/ops/proof-runs", good), AUTH)).status, 502);
 });
 
 test("the public key endpoint never exposes private key material", async () => {

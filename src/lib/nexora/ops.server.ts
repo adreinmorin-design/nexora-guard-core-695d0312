@@ -6,8 +6,11 @@ import { loadSigningKey, runCheckpointing } from "./checkpoint-signing.server";
 const admin: any = supabaseAdmin;
 
 /** POST /api/ops/checkpoints: sign checkpoints for chains that grew. */
-export async function handleCheckpointRun(request: Request): Promise<Response> {
-  const denied = await gateOpsRequest(request);
+export async function handleCheckpointRun(
+  request: Request,
+  auth?: Parameters<typeof gateOpsRequest>[1],
+): Promise<Response> {
+  const denied = await gateOpsRequest(request, auth);
   if (denied) return denied;
   const result = await runCheckpointing(await loadSigningKey());
   if (result.body.tampered > 0) {
@@ -34,8 +37,11 @@ const proofRun = z
   .strict();
 
 /** POST /api/ops/proof-runs: record the result of a live proof workflow run. */
-export async function handleProofRun(request: Request): Promise<Response> {
-  const denied = await gateOpsRequest(request);
+export async function handleProofRun(
+  request: Request,
+  auth?: Parameters<typeof gateOpsRequest>[1],
+): Promise<Response> {
+  const denied = await gateOpsRequest(request, auth);
   if (denied) return denied;
   let parsed;
   try {

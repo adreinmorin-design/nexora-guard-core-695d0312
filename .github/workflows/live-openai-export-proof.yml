@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: live-openai-export-proof
@@ -115,7 +116,6 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          NEXORA_OPS_SECRET: ${{ secrets.NEXORA_OPS_SECRET }}
           PROOF: openai_export
           RUN_ID: ${{ github.run_id }}
           CONCLUSION: ${{ job.status }}
