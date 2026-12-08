@@ -20,6 +20,9 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
   and execution-trace rows reject every update, delete and truncate, for every role.
 - **Live proofs run nightly.** The agent, MCP and OpenAI/export proofs run on a schedule and their
   latest results appear on the public status page; a stale or missing result is never shown as passing.
+- **Dry-run a policy on past traffic.** Before you switch a draft policy on, see how many of your
+  recent requests it would have blocked, sent to approval or redacted; nothing is changed and no
+  prompts are stored or read.
 - **Five-minute quickstart.** Point an existing OpenAI SDK app at NEXORA by changing its base URL
   and see a request with a card number blocked in the console before it reaches a provider.
 - **Public status page.** See which controls are proven on the live service and which are tested

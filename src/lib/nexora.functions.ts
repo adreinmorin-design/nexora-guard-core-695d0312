@@ -1,3 +1,4 @@
+import { REPLAY_MAX_EVENTS } from "./nexora/policy-replay";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
@@ -604,6 +605,32 @@ const policyInput = z.object({
   conditions: z.array(conditionSchema).default([]),
   changeNote: z.string().optional(),
 });
+
+export const replayPolicyOnHistory = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: unknown) => z.object({ policyId: z.string().uuid() }).strict().parse(input))
+  .handler(async ({ data, context }: { data: any; context: any }) => {
+    const ws = await resolveWorkspace(context);
+    if (!ws.roles.some((r) => GOV_ROLES.includes(r))) {
+      throw new Error("Forbidden: policy replay requires a governance or admin role.");
+    }
+    // Read through the caller's own session so row-level security scopes both queries.
+    const [policies, events] = await Promise.all([
+      context.supabase
+        .from("policies")
+        .select("id, name, description, priority, action, version, status, scope, conditions")
+        .eq("org_id", ws.orgId),
+      context.supabase
+        .from("governance_audit_events")
+        .select("attributes")
+        .eq("org_id", ws.orgId)
+        .order("chain_position", { ascending: false })
+        .limit(REPLAY_MAX_EVENTS),
+    ]);
+    if (policies.error || events.error) throw new Error("Replay could not read your history.");
+    const { replayPolicy } = await import("./nexora/policy-replay");
+    return replayPolicy(policies.data ?? [], data.policyId, events.data ?? []);
+  });
 
 export const savePolicy = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
