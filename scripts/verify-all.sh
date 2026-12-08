@@ -49,6 +49,7 @@ run_check "agents" "Agent integration tests" bun run test:agents
 run_check "providers" "Provider tests" bun run test:providers
 run_check "byok" "Bring-your-own provider key tests" bun run test:byok
 run_check "checkpoints" "Audit checkpoint and ops endpoint tests" bun run test:checkpoints
+run_check "replay" "Policy replay tests" bun run test:replay
 run_check "paddle" "Paddle tests" bun run test:paddle
 run_check "billing" "Billing tests" bun run test:billing
 run_check "gateway" "Gateway tests" bun run test:gateway

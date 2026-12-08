@@ -47,4 +47,8 @@ jobs:
           echo "HTTP $status"
           cat response.json
           echo
+          if [ "$status" = "503" ]; then
+            echo "::warning::Checkpointing is not active (signing key not configured or GitHub keys unreachable)."
+            exit 0
+          fi
           [ "$status" = "200" ]

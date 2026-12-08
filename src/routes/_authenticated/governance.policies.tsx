@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { listPolicies, savePolicy } from "@/lib/nexora.functions";
+import { listPolicies, replayPolicyOnHistory, savePolicy } from "@/lib/nexora.functions";
 import { PageHeader, Panel, Tag } from "@/components/nexora/primitives";
 
 export const Route = createFileRoute("/_authenticated/governance/policies")({
@@ -55,6 +55,38 @@ const EMPTY: Draft = {
   status: "active",
   conditions: [{ field: "detection_category", op: "in", value: "ssn, credit_card" }],
 };
+
+function ReplayButton({ policyId }: { policyId: string }) {
+  const replayFn = useServerFn(replayPolicyOnHistory);
+  const replay = useMutation({ mutationFn: () => replayFn({ data: { policyId } }) });
+  const r = replay.data;
+  return (
+    <div className="max-w-xs text-xs">
+      <button
+        onClick={() => replay.mutate()}
+        disabled={replay.isPending}
+        className="rounded-md border border-border px-3 py-1.5 text-muted-foreground hover:text-foreground"
+      >
+        {replay.isPending ? "Replaying…" : "Dry run on past traffic"}
+      </button>
+      {replay.isError ? <p className="mt-1 text-destructive">Replay failed.</p> : null}
+      {r ? (
+        <div className="mt-2 space-y-0.5 text-muted-foreground">
+          {r.note ? <p>{r.note}</p> : null}
+          <p>
+            {r.replayed} past requests replayed · {r.unchanged} unchanged · {r.changed} would change
+            {r.skipped ? ` · ${r.skipped} lacked stored context` : ""}
+          </p>
+          {r.transitions.map((t) => (
+            <p key={`${t.from}${t.to}`} className="font-mono">
+              {t.count} × {t.from} → {t.to}
+            </p>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function Policies() {
   const listFn = useServerFn(listPolicies);
@@ -277,6 +309,7 @@ function Policies() {
                   )}
                 </ul>
               </div>
+              {canGovern && p.status !== "active" ? <ReplayButton policyId={p.id} /> : null}
               {canGovern ? (
                 <button
                   onClick={() =>
