@@ -3,7 +3,7 @@ import { LegalPage } from "@/components/legal-page";
 import { getProofStatus } from "@/lib/proof-status.functions";
 
 // Mirrors docs/verification-ledger.yaml. "Live-verified" only where a live run is recorded.
-const STATUS_AS_OF = "2026-12-02";
+const STATUS_AS_OF = "2026-12-23";
 const CONTROLS: Array<[string, "Live-verified" | "Tested, not live-verified", string]> = [
   ["OpenAI-compatible /v1 endpoint", "Live-verified", "Live proof run 46853696784"],
   ["Audit export (/api/export)", "Live-verified", "Live proof run 46853696784"],
@@ -16,12 +16,13 @@ const CONTROLS: Array<[string, "Live-verified" | "Tested, not live-verified", st
     "Migration applied; UI round trip pending",
   ],
   ["Compliance evidence report", "Tested, not live-verified", "scripts/compliance_report.py"],
-  ["Bring-your-own provider keys", "Tested, not live-verified", "Migration pending live apply"],
-  ["Tool risk scores", "Tested, not live-verified", "Migration pending live apply"],
+  ["Bring-your-own provider keys", "Tested, not live-verified", "Enabled; no live request yet"],
+  ["Signed audit checkpoints", "Live-verified", "Audit Checkpoints run 51211669394"],
+  ["Tool risk scores", "Tested, not live-verified", "Migration applied; live check pending"],
   [
     "Agent behavior baselines → approvals",
     "Tested, not live-verified",
-    "Migration pending live apply",
+    "Migration applied; live check pending",
   ],
   ["Paddle billing", "Tested, not live-verified", "Live checkout not run"],
 ];
