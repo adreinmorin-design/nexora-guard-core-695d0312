@@ -71,8 +71,8 @@ function sanitizeDetailValue(value: unknown, depth: number): unknown {
   return output;
 }
 
-export async function writeExecutionEvent(event: ExecutionTraceEvent): Promise<void> {
-  const { error } = await (supabaseAdmin as any).from("execution_events").insert({
+function toRow(event: ExecutionTraceEvent) {
+  return {
     org_id: event.orgId,
     execution_id: event.executionId,
     request_id: event.requestId ?? null,
@@ -82,8 +82,42 @@ export async function writeExecutionEvent(event: ExecutionTraceEvent): Promise<v
     status: event.status,
     summary: event.summary.slice(0, 300),
     detail: event.detail ? safeExecutionDetail(event.detail) : {},
-  });
+  };
+}
+
+export async function writeExecutionEvent(event: ExecutionTraceEvent): Promise<void> {
+  const { error } = await (supabaseAdmin as any).from("execution_events").insert(toRow(event));
   if (error) throw new Error("Execution trace persistence unavailable.");
+}
+
+/**
+ * Batches a request's stage events. Workers cap outgoing calls per request (50 on the
+ * free plan); one insert per stage put a normal request exactly at that cap, so an audit
+ * write after the provider call could be refused. Events are written together when a stage
+ * blocks, just before dispatch ("execution" running), and at the end via flush(). Like the
+ * pipeline's own trace wrapper, this is operational visibility: a trace outage never stops
+ * a request.
+ */
+export function createExecutionTracer(
+  base: Pick<ExecutionTraceEvent, "orgId" | "executionId" | "actorType" | "agentId">,
+) {
+  let queue: Array<ReturnType<typeof toRow> & { created_at: string }> = [];
+  const flush = async () => {
+    if (queue.length === 0) return;
+    const rows = queue;
+    queue = [];
+    try {
+      await (supabaseAdmin as any).from("execution_events").insert(rows);
+    } catch {
+      // Not the audit authority; see above.
+    }
+  };
+  const trace = async (event: Omit<ExecutionTraceEvent, keyof typeof base>) => {
+    queue.push({ ...toRow({ ...base, ...event }), created_at: new Date().toISOString() });
+    if (event.status === "blocked" || (event.stage === "execution" && event.status === "running"))
+      await flush();
+  };
+  return { trace, flush };
 }
 
 export function safeExecutionDetail(input: Record<string, unknown> = {}): Record<string, unknown> {

@@ -7,7 +7,7 @@ import { canonicalVendor, modelKeyVendor } from "./vendors";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
-import { writeExecutionEvent } from "./execution-trace.server";
+import { createExecutionTracer } from "./execution-trace.server";
 import {
   createGovernanceDecisionRecorder,
   createGovernedExecution,
@@ -163,11 +163,14 @@ export async function executeAgentModel(
     identity,
   });
 
-  await writeExecutionEvent({
+  const tracer = createExecutionTracer({
     orgId,
     executionId: governed.executionId,
-    agentId,
     actorType: "agent",
+    agentId,
+  });
+
+  await tracer.trace({
     stage: "identity",
     status: "passed",
     summary: "Agent credential, lifecycle and owner membership verified.",
@@ -191,6 +194,7 @@ export async function executeAgentModel(
       },
       attributes: { lineageConfidence: intent.lineageConfidence },
     });
+    await tracer.flush();
     await finalizeGovernedExecution({
       orgId,
       executionId: governed.executionId,
@@ -218,11 +222,7 @@ export async function executeAgentModel(
   try {
     controls = await requireAiExecutionAllowed(orgId, "agent");
   } catch {
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "permissions",
       status: "blocked",
       summary: "Organization AI controls denied agent execution.",
@@ -253,11 +253,7 @@ export async function executeAgentModel(
   try {
     await requireCapability(orgId, agentId, "model:invoke");
   } catch {
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "permissions",
       status: "blocked",
       summary: "Agent lacks model invocation authority.",
@@ -285,11 +281,7 @@ export async function executeAgentModel(
     });
   }
 
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "permissions",
     status: "passed",
     summary: "Agent has model:invoke capability and owner authority.",
@@ -345,21 +337,11 @@ export async function executeAgentModel(
       governanceDecision: async (event) => {
         await recordDecision(event);
       },
-      trace: (event) =>
-        writeExecutionEvent({
-          orgId,
-          executionId: governed.executionId,
-          agentId,
-          actorType: "agent",
-          stage: event.stage,
-          status: event.status,
-          summary: event.summary,
-          ...(event.detail ? { detail: event.detail } : {}),
-          requestId: event.requestId ?? null,
-        }),
+      trace: tracer.trace,
       execute: (modelKey, prompt) => executeForOrg(orgId, modelKey, prompt),
     });
 
+    await tracer.flush();
     const governanceOutcome = legacyActionToPolicyOutcome(outcome.decision);
     const workflowOutcome = executionOutcomeForLegacyResult({
       action: outcome.decision,
@@ -380,6 +362,7 @@ export async function executeAgentModel(
       traceId: governed.traceId,
     };
   } catch (error) {
+    await tracer.flush();
     await finalizeGovernedExecution({
       orgId,
       executionId: governed.executionId,
@@ -395,7 +378,8 @@ export async function runAgentOperation(
   agentId: string,
   input: import("./agent-input").AgentTaskInput,
 ) {
-  await activeAgent(orgId, agentId);
+  // executeAgentModel makes this same check first; repeating it wastes the call budget.
+  if (input.kind !== "model") await activeAgent(orgId, agentId);
   await requireAiExecutionAllowed(orgId, "agent");
   if (input.kind === "model")
     return executeAgentModel(orgId, agentId, input, undefined, {
