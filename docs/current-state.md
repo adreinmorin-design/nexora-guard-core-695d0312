@@ -467,3 +467,14 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
   `connect-src` Supabase + Paddle, `frame-src` Paddle, `frame-ancestors 'none'`). Verified locally
   on a strict build with Playwright (0 violations on public pages, injected scripts blocked) and
   UI audit `--skip-login` PASS; Paddle overlay and signed-in pages not verified under the policy.
+
+## 2026-12-23 — Outgoing-call limit on agent requests
+
+- Under load, an agent request could pass the 50 outgoing calls Workers allows and stop after the
+  provider answered, before its final audit and settlement (run 51226940265). Trace events are now
+  batched. RUNTIME_VERIFIED for uncontended agent model calls only: 39 calls live (was 50), and the
+  agent, MCP and OpenAI/export proofs passed when run together (runs 51233496589, 51233500134,
+  51233503895).
+- NOT_VERIFIED live: completion under audit-chain contention (regression test only). Maximum
+  retries on every audit append can still exceed 50, and tool and console calls have no call-count
+  test. Details: `worker_outgoing_call_budget` in `docs/verification-ledger.yaml`.
