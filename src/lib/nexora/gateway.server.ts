@@ -35,9 +35,19 @@ export function makeStore(context: any, orgId: string): GatewayStore {
   return {
     async getModel(id, key) {
       scoped(id);
-      const row = await checked(
-        db.from("models").select("*").eq("org_id", id).eq("model_key", key).maybeSingle(),
-      );
+      // The platform catalogue is read with the service role: it is the
+      // allowlist and price source, never the org row.
+      const [row, platform] = await Promise.all([
+        checked(db.from("models").select("*").eq("org_id", id).eq("model_key", key).maybeSingle()),
+        checked(
+          admin
+            .from("platform_models")
+            .select("model_key, vendor, input_cost_per_1k, output_cost_per_1k, status")
+            .eq("model_key", key)
+            .eq("status", "active")
+            .maybeSingle(),
+        ),
+      ]);
       if (!row) return null;
       const provider = await checked(
         db
@@ -48,16 +58,6 @@ export function makeStore(context: any, orgId: string): GatewayStore {
           .maybeSingle(),
       );
       if (!provider || provider.org_id !== id) throw new Error("Invalid provider workspace.");
-      // The platform catalogue is read with the service role: it is the
-      // allowlist and price source, never the org row.
-      const platform = await checked(
-        admin
-          .from("platform_models")
-          .select("model_key, vendor, input_cost_per_1k, output_cost_per_1k, status")
-          .eq("model_key", key)
-          .eq("status", "active")
-          .maybeSingle(),
-      );
       return {
         ...row,
         provider_vendor: provider.vendor,

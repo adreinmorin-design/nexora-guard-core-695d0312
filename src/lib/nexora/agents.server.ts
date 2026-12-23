@@ -64,7 +64,8 @@ export async function activeAgent(orgId: string, agentId: string) {
 }
 
 export async function requireCapability(orgId: string, agentId: string, capability: string) {
-  const rows = await checked(
+  const ownerRoles = ["model:invoke", "findings:resolve", "audit:export"].includes(capability);
+  const granted = checked(
     db
       .from("agent_capabilities")
       .select("id")
@@ -73,9 +74,12 @@ export async function requireCapability(orgId: string, agentId: string, capabili
       .eq("capability", capability)
       .limit(1),
   );
+  const [rows, agent] = await Promise.all([
+    granted,
+    ownerRoles ? activeAgent(orgId, agentId) : null,
+  ]);
   if (!rows.length) throw new Error("Agent lacks the required capability.");
-  if (["model:invoke", "findings:resolve", "audit:export"].includes(capability)) {
-    const agent = await activeAgent(orgId, agentId);
+  if (agent) {
     const roles = await checked(
       db.from("org_members").select("role").eq("org_id", orgId).eq("user_id", agent.owner_id),
     );

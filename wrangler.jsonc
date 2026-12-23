@@ -4,10 +4,13 @@
 // global_fetch_strictly_public: outbound fetch() always goes to the public internet,
 // never to another Worker on this account or zone by internal routing. Without it,
 // fetching a same-account workers.dev host (the MCP proof fixture) fails with 1042.
+// placement: run next to the Supabase database (AWS us-east-1). A governed request makes
+// many database round trips but only one trip to the caller.
 // Server secrets are NOT configured here: set them with `wrangler secret put`
 // (see docs/deploy-cloudflare.md).
 {
   "name": "nexora-guard",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["global_fetch_strictly_public"],
+  "placement": { "region": "aws:us-east-1" },
 }

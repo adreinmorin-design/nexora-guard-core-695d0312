@@ -230,9 +230,19 @@ export async function runGovernedRequest(params: {
       ...values,
     });
 
+  // Independent reads run together; each check below still happens in order, and any failed
+  // read stops the request before anything is reserved or dispatched.
+  const [existing, storedFingerprints, model, monthlySpend, policies, budgets] = await Promise.all([
+    idempotencyKey ? store.findRequestByIdempotencyKey(principal.orgId, idempotencyKey) : null,
+    store.listFingerprints?.(principal.orgId),
+    store.getModel(principal.orgId, modelKey),
+    store.monthlySpend(principal.orgId),
+    store.listPolicies(principal.orgId),
+    store.listBudgets(principal.orgId),
+  ]);
+
   // Replay protection: the same idempotency key never produces a second call.
   if (idempotencyKey) {
-    const existing = await store.findRequestByIdempotencyKey(principal.orgId, idempotencyKey);
     if (existing) {
       return {
         decision: "BLOCK",
@@ -253,7 +263,7 @@ export async function runGovernedRequest(params: {
   // Deterministic inspection (pure) runs before any persistence so every
   // stored preview, including fail-closed ones, comes from the redacted view.
   // Patterns plus the tenant's registered exact-data-match fingerprints.
-  const fingerprints = (await store.listFingerprints?.(principal.orgId)) ?? null;
+  const fingerprints = storedFingerprints ?? null;
   const detections = await inspectWithFingerprints(prompt, fingerprints);
 
   const failClosed = async (
@@ -296,7 +306,6 @@ export async function runGovernedRequest(params: {
 
   // 1. Resolve the model internally. The buyer-facing provider-selection
   // event is emitted after data and budget controls on the successful path.
-  const model = await store.getModel(principal.orgId, modelKey);
   if (!model) {
     await trace({
       stage: "provider_selection",
@@ -396,7 +405,6 @@ export async function runGovernedRequest(params: {
   });
 
   // 3. Server-side cost context.
-  const monthlySpend = await store.monthlySpend(principal.orgId);
   // UTF-8 bytes conservatively bound token count; include instructions/framing.
   const encoder = new TextEncoder();
   const estTokens =
@@ -433,7 +441,6 @@ export async function runGovernedRequest(params: {
   }
 
   // 4. Versioned, tenant-scoped policy evaluation.
-  const policies = await store.listPolicies(principal.orgId);
   const requestPolicies = policies.map((p) =>
     p.action === "REQUIRE_APPROVAL" &&
     params.approvedPolicies?.some(
@@ -458,7 +465,7 @@ export async function runGovernedRequest(params: {
   let finalReason = decision.reason;
   let budgetGate: { action: GovAction; reason: string } | null = null;
   let budgetGoverns = false;
-  for (const b of await store.listBudgets(principal.orgId)) {
+  for (const b of budgets) {
     // Authoritative, period-aware admission happens atomically in reserve().
     if (b.period !== "monthly") continue;
     if (monthlySpend + estimatedCost > Number(b.limit_usd)) {

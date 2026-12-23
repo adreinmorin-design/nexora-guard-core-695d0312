@@ -122,6 +122,8 @@ test("wrangler.jsonc pins the worker name and compatibility date", () => {
   // Outbound fetch must use the public internet (same-account Workers are reached
   // like any other host, e.g. the live MCP proof fixture).
   assert.ok(json.compatibility_flags?.includes("global_fetch_strictly_public"));
+  // The Worker runs next to the Supabase project's region.
+  assert.equal(json.placement?.region, "aws:us-east-1");
 });
 
 test("strict mode is opt-in and only enabled by NEXORA_STRICT_PUBLIC_CONFIG=1", async () => {

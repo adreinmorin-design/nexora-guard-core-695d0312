@@ -688,6 +688,72 @@ test("agent model call stays inside the 50-call Workers limit under audit conten
   });
 });
 
+// Wraps every table read so a test can observe or fail it.
+function interceptReads(db, onRead) {
+  const from = db.from;
+  db.from = function (name) {
+    const builder = from.call(this, name);
+    let read = true;
+    for (const op of ["insert", "update"]) {
+      const original = builder[op];
+      builder[op] = (p) => ((read = false), original(p));
+    }
+    const then = builder.then;
+    builder.then = (resolve, reject) =>
+      read ? onRead(name, () => new Promise(then)).then(resolve, reject) : then(resolve, reject);
+    return builder;
+  };
+}
+
+test("governed request reads its policy inputs together, not one after another", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const inFlight = new Set();
+    const together = new Set();
+    interceptReads(db, async (name, run) => {
+      inFlight.add(name);
+      if (inFlight.size > together.size) {
+        together.clear();
+        for (const n of inFlight) together.add(n);
+      }
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight.delete(name);
+      return run();
+    });
+    const { res } = await postChat();
+    assert.equal(res.status, 200);
+    assert.equal(fetchCalls.length, 1);
+    for (const name of [
+      "requests",
+      "sensitive_value_fingerprints",
+      "models",
+      "platform_models",
+      "policies",
+      "budgets",
+    ])
+      assert.ok(together.has(name), `${name} read on its own`);
+  });
+});
+
+for (const name of [
+  "requests",
+  "sensitive_value_fingerprints",
+  "models",
+  "platform_models",
+  "policies",
+  "budgets",
+])
+  test(`DENY: a failed ${name} read stops the request -> no reservation, no provider call`, async () => {
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      interceptReads(db, async (table, run) =>
+        table === name ? { data: null, error: { message: "read failed" } } : run(),
+      );
+      const { res } = await postChat();
+      assert.notEqual(res.status, 200);
+      assert.equal(fetchCalls.length, 0);
+      assert.ok(!db.rpcCalls.some((c) => c.fn === "nexora_reserve"));
+    });
+  });
+
 test("a trace outage never stops a governed request", async () => {
   await withEnv({}, async ({ db }) => {
     const from = db.from;

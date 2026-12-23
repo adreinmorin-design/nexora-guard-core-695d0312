@@ -480,3 +480,9 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
 - NOT_VERIFIED live: completion under audit-chain contention (regression test only). Maximum
   retries on every audit append can still exceed 50, and console and human-approved calls have no
   call-count test. Details: `worker_outgoing_call_budget` in `docs/verification-ledger.yaml`.
+
+## 2026-12-23 — Added request latency
+
+- Baseline measured live: NEXORA added 3.1 s at the median to a governed model request (provider
+  itself 0.7 s). IMPLEMENTED: independent reads run together and the Worker is placed next to the
+  database. NOT_VERIFIED live. Details: `added_request_latency` in `docs/verification-ledger.yaml`.

@@ -90,6 +90,8 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Changed
 
+- **Less waiting on every governed request.** NEXORA now reads its policy inputs together and runs
+  next to its database, instead of making one distant round trip after another.
 - **Tidier repository.** A Repository Cleanup workflow removes merged branches and archives stale
   ones (restorable at any time); outdated top-level notes and the generated test summary were
   removed. The README was rewritten: clearer feature list, configuration table, Cloudflare
