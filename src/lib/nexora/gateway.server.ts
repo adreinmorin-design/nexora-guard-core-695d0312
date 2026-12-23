@@ -97,18 +97,20 @@ export function makeStore(context: any, orgId: string): GatewayStore {
         db.from("requests").select("id").eq("org_id", id).eq("idempotency_key", key).maybeSingle(),
       );
     },
-    async insertRequest(row) {
-      scoped(String(row["org_id"]));
-      return checked(admin.from("requests").insert(row).select("id").single());
-    },
-    async insertFindings(rows) {
-      rows.forEach((r) => scoped(String(r["org_id"])));
-      await checked(admin.from("security_findings").insert(rows));
-    },
-    async insertApproval(row) {
-      scoped(String(row["org_id"]));
-      await requireOrgEntitlement(orgId, "human_approvals");
-      return checked(admin.from("approvals").insert(row).select("id").single());
+    async finalize(id, record) {
+      scoped(id);
+      if (record.approval) await requireOrgEntitlement(orgId, "human_approvals");
+      const saved = await checked(
+        admin.rpc("nexora_finalize_request", {
+          p_org: id,
+          p_request: record.request,
+          p_findings: record.findings,
+          p_approval: record.approval,
+          p_audit: record.audit,
+          p_settlement: record.settlement,
+        }),
+      );
+      return { requestId: saved.request_id, approvalId: saved.approval_id ?? null };
     },
     async insertAudit(row) {
       scoped(String(row["org_id"]));
@@ -123,10 +125,6 @@ export function makeStore(context: any, orgId: string): GatewayStore {
           p_cost: cost,
         }),
       );
-    },
-    async settle(id, key) {
-      scoped(id);
-      await checked(admin.rpc("nexora_settle", { p_org: id, p_key: key }));
     },
     async release(id, key) {
       scoped(id);

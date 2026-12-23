@@ -212,18 +212,13 @@ function harness({ policies = seeded, responseText = "safe response", fingerprin
     listPolicies: async () => policies,
     listBudgets: async () => [],
     findRequestByIdempotencyKey: async () => null,
-    insertRequest: async (row) => {
-      rows.push(row);
-      return { id: String(rows.length) };
-    },
-    insertFindings: async () => {},
-    insertApproval: async (row) => {
-      approvals.push(row);
-      return { id: "approval" };
+    finalize: async (_, { request, approval }) => {
+      rows.push(request);
+      if (approval) approvals.push(approval);
+      return { requestId: String(rows.length), approvalId: approval ? "approval" : null };
     },
     insertAudit: async () => {},
     reserve: async () => ({ admitted: true, reason: "ok" }),
-    settle: async () => {},
     release: async () => {},
     ...(fingerprints ? { listFingerprints: async () => fingerprints } : {}),
   };

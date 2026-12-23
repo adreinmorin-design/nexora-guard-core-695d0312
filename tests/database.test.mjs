@@ -3030,3 +3030,163 @@ test("Audit evidence: append-only everywhere, signed checkpoints are consistent 
     await db.close();
   }
 });
+
+test("nexora_finalize_request writes the whole final record or none of it, per tenant, service role only", async () => {
+  const db = await migratedDb();
+  try {
+    const u = (n) => `00000000-0000-4000-8000-00000000fa0${n}`;
+    const [owner, org, other, agent, foreignAgent] = [u(1), u(2), u(3), u(4), u(5)];
+    await db.query("INSERT INTO auth.users(id,email) VALUES($1,'fin@example.com')", [owner]);
+    for (const [id, slug] of [
+      [org, "fin-a"],
+      [other, "fin-b"],
+    ])
+      await db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,$2,$2,$3)", [
+        id,
+        slug,
+        owner,
+      ]);
+    for (const [id, o] of [
+      [agent, org],
+      [foreignAgent, other],
+    ])
+      await db.query("INSERT INTO agents(id,org_id,name,slug,owner_id) VALUES($1,$2,'a','a',$3)", [
+        id,
+        o,
+        owner,
+      ]);
+    const request = (key, extra = {}) => ({
+      // An org_id in the payload never decides the tenant.
+      org_id: other,
+      agent_id: agent,
+      actor_type: "agent",
+      source: "api",
+      decision: "LOG",
+      cost_usd: 0.002,
+      status: "completed",
+      idempotency_key: key,
+      ...extra,
+    });
+    const finding = {
+      severity: "high",
+      category: "pii",
+      title: "Email detected in prompt",
+      detection_source: "pattern",
+      confidence: 0.9,
+    };
+    const audit = {
+      actor_type: "agent",
+      source: "api",
+      action: "gateway.request",
+      resource: "model",
+      result: "completed",
+    };
+    const approval = { requester_id: owner, action: "gateway.execute", risk: "high" };
+    const finalize = async (
+      o,
+      req,
+      { findings = [], approve = null, event = audit, settle } = {},
+    ) =>
+      (
+        await db.query("SELECT nexora_finalize_request($1,$2,$3,$4,$5,$6) AS r", [
+          o,
+          JSON.stringify(req),
+          JSON.stringify(findings),
+          JSON.stringify(approve),
+          JSON.stringify(event),
+          settle ?? null,
+        ])
+      ).rows[0].r;
+    const counts = async () =>
+      (
+        await db.query(
+          `SELECT (SELECT count(*)::int FROM requests) AS requests,
+             (SELECT count(*)::int FROM security_findings) AS findings,
+             (SELECT count(*)::int FROM approvals) AS approvals,
+             (SELECT count(*)::int FROM audit_events WHERE action='gateway.request') AS audits,
+             (SELECT count(*)::int FROM gateway_reservations WHERE settled) AS settled`,
+        )
+      ).rows[0];
+    const hold = (key) =>
+      db.query(
+        "INSERT INTO gateway_reservations(org_id,idempotency_key,reserved_usd) VALUES($1,$2,0.01)",
+        [org, key],
+      );
+
+    await db.exec("SET ROLE service_role");
+    await hold("k1");
+    const saved = await finalize(org, request("k1"), { findings: [finding], settle: "settle" });
+    assert.equal(saved.approval_id, null, "JSON null means no approval");
+    const complete = { requests: 1, findings: 1, approvals: 0, audits: 1, settled: 1 };
+    assert.deepEqual(await counts(), complete);
+    const orgs = await db.query(
+      `SELECT org_id, id AS request_id FROM requests UNION ALL
+       SELECT org_id, request_id FROM security_findings UNION ALL
+       SELECT org_id, request_id FROM audit_events WHERE action='gateway.request'`,
+    );
+    for (const row of orgs.rows)
+      assert.deepEqual(row, { org_id: org, request_id: saved.request_id });
+
+    // Any failing part leaves nothing behind, at every position in the record.
+    await hold("k2");
+    const refuse = async (message, ...args) => {
+      await assert.rejects(finalize(...args), message);
+      assert.deepEqual(await counts(), complete);
+    };
+    const bad = { ...finding, title: null };
+    await refuse(/title/, org, request("k2"), { findings: [finding, bad], settle: "settle" });
+    await refuse(/result/, org, request("k2"), {
+      findings: [finding],
+      event: { ...audit, result: null },
+      settle: "settle",
+    });
+    await refuse(/terminal result/, org, request("k2", { status: "provider_error" }), {
+      findings: [finding],
+      settle: "settle",
+    });
+    await refuse(/recorded cost/, org, request("k2"), { settle: "release" });
+    await refuse(/Invalid finalize/, org, request("k2"), { settle: "other" });
+    // A replayed key cannot create a second record.
+    await refuse(/requests_idempotency_unique/, org, request("k1"));
+    // Another organization's agent, intent or execution is refused.
+    await refuse(/Agent does not belong/, org, request("k2", { agent_id: foreignAgent }));
+    await refuse(/Intent does not belong/, org, request("k2"), {
+      approve: { ...approval, intent_id: u(9) },
+    });
+    await refuse(/Execution does not belong/, org, request("k2"), {
+      approve: { ...approval, original_execution_id: u(9) },
+    });
+
+    // A call that never reached the provider releases its hold at zero.
+    await finalize(org, request("k2", { status: "provider_error", cost_usd: 0 }), {
+      settle: "release",
+    });
+    const released = await db.query(
+      "SELECT settled, reserved_usd::float8 AS r FROM gateway_reservations WHERE idempotency_key='k2'",
+    );
+    assert.deepEqual(released.rows, [{ settled: true, r: 0 }]);
+    // An ambiguous provider failure keeps its hold.
+    await hold("k3");
+    await finalize(org, request("k3", { status: "provider_error", cost_usd: 0 }));
+    const kept = await db.query(
+      "SELECT settled FROM gateway_reservations WHERE idempotency_key='k3'",
+    );
+    assert.deepEqual(kept.rows, [{ settled: false }]);
+    await db.exec("RESET ROLE");
+
+    for (const role of ["anon", "authenticated"]) {
+      await db.exec(`SET ROLE ${role}`);
+      await assert.rejects(
+        finalize(org, request("k4")),
+        /permission denied for function nexora_finalize_request/,
+      );
+      await db.exec("RESET ROLE");
+    }
+    // Re-applying the migration is safe.
+    await db.exec(
+      await readFile("supabase/migrations/20261223000100_finalize_request.sql", "utf8"),
+    );
+  } finally {
+    await db.close();
+  }
+});

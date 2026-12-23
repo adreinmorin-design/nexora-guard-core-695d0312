@@ -9,6 +9,7 @@ function fixture(overrides = {}) {
   const rows = [],
     calls = [],
     audits = [],
+    approvals = [],
     reserveCalls = [],
     settleCalls = [],
     releaseCalls = [],
@@ -30,14 +31,20 @@ function fixture(overrides = {}) {
     listPolicies: async () => [policy("LOG")],
     listBudgets: async () => [],
     findRequestByIdempotencyKey: async () => null,
-    insertRequest: async (row) => {
-      rows.push(row);
-      return { id: String(rows.length) };
-    },
-    insertFindings: async () => {},
-    insertApproval: async (row) => {
-      rows.push(row);
-      return { id: "approval" };
+    finalize: async (orgId, record) => {
+      rows.push(record.request);
+      audits.push(record.audit);
+      if (record.approval) approvals.push(record.approval);
+      const key = record.request.idempotency_key;
+      if (record.settlement === "settle") {
+        settleCalls.push({ orgId, key });
+        settled++;
+      }
+      if (record.settlement === "release") releaseCalls.push({ orgId, key });
+      return {
+        requestId: String(rows.length),
+        approvalId: record.approval ? "approval" : null,
+      };
     },
     insertAudit: async (row) => {
       audits.push(row);
@@ -48,10 +55,6 @@ function fixture(overrides = {}) {
       if (reservations.has(key)) return { admitted: false, reason: "duplicate" };
       reservations.add(key);
       return { admitted: true, reason: "ok" };
-    },
-    settle: async (orgId, key) => {
-      settleCalls.push({ orgId, key });
-      settled++;
     },
     release: async (orgId, key) => {
       releaseCalls.push({ orgId, key });
@@ -76,6 +79,7 @@ function fixture(overrides = {}) {
     rows,
     calls,
     audits,
+    approvals,
     reserveCalls,
     settleCalls,
     releaseCalls,
