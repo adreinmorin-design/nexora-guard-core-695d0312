@@ -13,6 +13,8 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Added
 
+- **Apps that stream now work.** `stream: true` is accepted on the OpenAI-compatible endpoint. The
+  full answer is still inspected before any of it is sent, so first words do not arrive sooner.
 - **Signed audit checkpoints.** Every hour NEXORA signs the head of each organization's audit chain
   with a key kept outside the database; the checkpoints export with the audit data and an offline
   script verifies them, so any later rewrite of history is detectable.

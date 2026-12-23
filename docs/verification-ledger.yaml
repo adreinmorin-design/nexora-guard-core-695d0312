@@ -864,6 +864,12 @@ verification_session_2026_11_25:
     live_migration: "20261223000100 applied 2026-12-23; readback: live function body identical to the repository file (md5 0e9b3b9ca1e980d532620b47ddf8c34c), empty search_path, executable by service_role and not by anon or authenticated."
     live_result: "2026-12-23, deploy run 51389993093 (merge 85223ec); agent 51390385359, MCP 51390389546 and OpenAI/export 51390394414 proofs passed together. SQL readback of all 4 agent model requests (2 completed: ab498bf1, f2eac9f6; 2 blocked: 778e99be, 600dedb8): each has one gateway.request audit event, and its findings, with the same transaction timestamp as the request row; both holds settled; the blocked requests took no hold."
     not_verified: "Live: the approval branch, the console path, the zero-cost release and a mid-write failure (all test-only). The execution outcome and stage trace events are still written separately after the final record."
+  openai_streaming:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "stream: true on /v1/chat/completions. The governed request runs in full and the response is inspected first; the answer is then sent as OpenAI chunks. It does not make the first words arrive sooner."
+    evidence: "tests/openai-compat.test.mjs 'stream:true' (chunks, usage, settlement; blocked, approval-held and withheld responses send no answer text; 0 reservations and 0 provider calls when denied). Manual check 2026-12-23 with the real OpenAI JS SDK against the route: allowed text and usage received, BLOCK raised as 403, approval raised as an error. Mutation: returning the approval as JSON gives the SDK an empty answer and fails the test."
+    not_verified: "Live streaming; scripts/live-openai-export-proof.mjs now has an allowed and a blocked streaming step."
   live_mcp_path:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED

@@ -327,7 +327,12 @@ async function postChat({
       body: raw ?? JSON.stringify(body),
     }),
   });
-  return { res, body: await res.json() };
+  const text = await res.text();
+  if (!res.headers.get("content-type").startsWith("text/event-stream"))
+    return { res, body: JSON.parse(text) };
+  const events = text.trimEnd().split("\n\n");
+  assert.equal(events.pop(), "data: [DONE]");
+  return { res, events: events.map((e) => JSON.parse(e.replace(/^data: /, ""))) };
 }
 
 async function getModels(authorization = `Bearer ${REAL_TOKEN}`) {
@@ -412,7 +417,6 @@ test("chat.completions: agent without model:invoke gets 403 and the denial is re
 });
 
 for (const [label, request, code, status = 400] of [
-  ["stream:true", { body: chatBody(undefined, { stream: true }) }, "stream_unsupported"],
   [
     "response_format json_schema",
     {
@@ -473,8 +477,6 @@ for (const [label, request, code, status = 400] of [
       assert.equal(res.status, status);
       assertOpenAiError(body, "invalid_request_error");
       if (code) assert.equal(body.error.code, code);
-      if (label === "stream:true")
-        assert.match(body.error.message, /streaming is not supported yet/i);
       assertNothingAdmitted(db, fetchCalls);
     });
   });
@@ -856,6 +858,81 @@ test("chat.completions: approval policy returns 202 approval_required, no provid
     assertOpenAiError(body, "approval_required");
     assert.equal(body.nexora.approval_id, db.tables.approvals[0].id);
     assert.equal(fetchCalls.length, 0);
+  });
+});
+
+test("stream:true: the governed answer arrives as OpenAI chunks, recorded and settled as usual", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const { res, events } = await postChat({
+      body: chatBody(undefined, { stream: true, stream_options: { include_usage: true } }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(events.length, 3);
+    for (const e of events) assert.equal(e.object, "chat.completion.chunk");
+    assert.equal(new Set(events.map((e) => e.id)).size, 1);
+    assert.deepEqual(events[0].choices[0].delta, {
+      role: "assistant",
+      content: "Hello from the governed model.",
+    });
+    assert.equal(events[0].nexora.request_id, db.tables.requests[0].id);
+    assert.equal(events[1].choices[0].finish_reason, "stop");
+    assert.deepEqual(events[2].usage, {
+      prompt_tokens: 42,
+      completion_tokens: 7,
+      total_tokens: 49,
+    });
+    assert.ok(db.rpcCalls.some((c) => c.args.p_settlement === "settle"));
+    const plain = await postChat({ body: chatBody(undefined, { stream: true }) });
+    assert.equal(plain.events.length, 2, "usage only when asked for");
+  });
+});
+
+test("DENY stream:true: a blocked request is a JSON 403, no reservation, no provider call", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    db.tables.policies.unshift(
+      policy("p-block", 5, "BLOCK", [{ field: "model_key", op: "equals", value: MODEL }]),
+    );
+    const { res, body } = await postChat({ body: chatBody(undefined, { stream: true }) });
+    assert.equal(res.status, 403);
+    assertOpenAiError(body, "policy_violation");
+    assert.equal(fetchCalls.length, 0);
+    assert.ok(!db.rpcCalls.some((c) => c.fn === "nexora_reserve"));
+  });
+});
+
+test("DENY stream:true: approval is an error event, not an empty answer; no provider call", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    db.tables.policies.unshift(
+      policy("p-approve", 5, "REQUIRE_APPROVAL", [
+        { field: "model_key", op: "equals", value: MODEL },
+      ]),
+    );
+    const { res, events } = await postChat({ body: chatBody(undefined, { stream: true }) });
+    assert.equal(res.status, 202);
+    assert.equal(events.length, 1);
+    assertOpenAiError(events[0], "approval_required");
+    assert.equal(events[0].nexora.approval_id, db.tables.approvals[0].id);
+    assert.equal(fetchCalls.length, 0);
+    assert.ok(!db.rpcCalls.some((c) => c.fn === "nexora_reserve"));
+  });
+});
+
+test("stream:true: a withheld model response sends no text, only a JSON 403", async () => {
+  await withEnv({}, async ({ fetchCalls }) => {
+    const card = "4111 1111 1111 1111";
+    globalThis.fetch = async (...args) => {
+      fetchCalls.push(args);
+      return Response.json({
+        responseId: "resp-leak",
+        candidates: [{ content: { parts: [{ text: `The card is ${card}.` }] } }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 },
+      });
+    };
+    const { res, body } = await postChat({ body: chatBody(undefined, { stream: true }) });
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(res.status, 403);
+    assert.doesNotMatch(JSON.stringify(body), /4111/);
   });
 });
 

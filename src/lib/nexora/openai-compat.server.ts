@@ -41,6 +41,7 @@ export const chatCompletionBody = z
     temperature: z.number().min(0).max(2).nullable().optional(),
     user: z.string().max(256).optional(),
     stream: z.boolean().nullable().optional(),
+    stream_options: z.object({ include_usage: z.boolean().optional() }).nullable().optional(),
     n: z.literal(1).nullable().optional(),
   })
   .passthrough();
@@ -70,6 +71,20 @@ function json(body: unknown, status: number, extra: Record<string, string> = {})
   return Response.json(body, {
     status,
     headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...extra },
+  });
+}
+
+/** Server-sent events in OpenAI's chunk format. The whole governed answer is already known. */
+function sse(events: unknown[], status: number, extra: Record<string, string>) {
+  const lines = [...events.map((e) => JSON.stringify(e)), "[DONE]"];
+  return new Response(lines.map((line) => `data: ${line}\n\n`).join(""), {
+    status,
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...extra,
+    },
   });
 }
 
@@ -107,10 +122,15 @@ function nexoraFields(outcome: GatewayOutcome & { intentId?: string; executionId
   };
 }
 
-/** Maps a governed outcome to the documented OpenAI-compatible status contract. */
+/**
+ * Maps a governed outcome to the documented OpenAI-compatible status contract.
+ * With `stream`, a completed answer is sent as chunks. The request has already run in
+ * full and its response been inspected: no text is ever sent before inspection.
+ */
 export function mapOutcome(
   outcome: GatewayOutcome & { intentId?: string; executionId?: string },
   model: string,
+  stream?: { includeUsage: boolean },
 ): Response {
   const nexora = nexoraFields(outcome);
   const headers: Record<string, string> = { "x-nexora-decision": outcome.decision };
@@ -119,12 +139,33 @@ export function mapOutcome(
   if (outcome.status === "completed" && outcome.output !== null) {
     const prompt = outcome.usage.inputTokens;
     const completion = outcome.usage.outputTokens;
+    const usage = {
+      prompt_tokens: prompt,
+      completion_tokens: completion,
+      total_tokens: prompt + completion,
+    };
+    const base = {
+      id: `chatcmpl-${outcome.requestId ?? outcome.executionId ?? crypto.randomUUID()}`,
+      created: Math.floor(Date.now() / 1000),
+      model,
+    };
+    if (stream) {
+      const chunk = { ...base, object: "chat.completion.chunk" };
+      const delta = { role: "assistant", content: outcome.output };
+      return sse(
+        [
+          { ...chunk, choices: [{ index: 0, delta, finish_reason: null }], nexora },
+          { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          ...(stream.includeUsage ? [{ ...chunk, choices: [], usage }] : []),
+        ],
+        200,
+        headers,
+      );
+    }
     return json(
       {
-        id: `chatcmpl-${outcome.requestId ?? outcome.executionId ?? crypto.randomUUID()}`,
+        ...base,
         object: "chat.completion",
-        created: Math.floor(Date.now() / 1000),
-        model,
         choices: [
           {
             index: 0,
@@ -132,29 +173,25 @@ export function mapOutcome(
             finish_reason: "stop",
           },
         ],
-        usage: {
-          prompt_tokens: prompt,
-          completion_tokens: completion,
-          total_tokens: prompt + completion,
-        },
+        usage,
         nexora,
       },
       200,
       headers,
     );
   }
-  if (outcome.status === "pending_approval")
-    return error(
-      202,
-      {
-        message:
-          "Human approval is required before this request can execute. The model was not called.",
-        type: "approval_required",
-        code: "REQUIRE_APPROVAL",
-      },
-      { nexora },
-      headers,
-    );
+  if (outcome.status === "pending_approval") {
+    const approval = {
+      message:
+        "Human approval is required before this request can execute. The model was not called.",
+      type: "approval_required",
+      code: "REQUIRE_APPROVAL",
+    };
+    // A streaming client reads any 2xx body as a stream, so JSON here would look like an
+    // empty answer. An error event makes it raise instead.
+    if (stream) return sse([{ error: { ...approval, param: null }, nexora }], 202, headers);
+    return error(202, approval, { nexora }, headers);
+  }
   if (outcome.status === "duplicate")
     return error(
       409,
@@ -225,7 +262,6 @@ export async function handleChatCompletions(request: Request): Promise<Response>
     return invalid(`Invalid request field: ${path}.`);
   }
   const body = parsed.data;
-  if (body.stream === true) return invalid("Streaming is not supported yet.", "stream_unsupported");
   for (const field of UNSUPPORTED_FIELDS)
     if ((body as Record<string, unknown>)[field] !== undefined)
       return invalid("Tool and function calling are not supported.", "tools_unsupported");
@@ -290,7 +326,11 @@ export async function handleChatCompletions(request: Request): Promise<Response>
       },
     );
   }
-  return mapOutcome(outcome as GatewayOutcome, body.model);
+  return mapOutcome(
+    outcome as GatewayOutcome,
+    body.model,
+    body.stream ? { includeUsage: body.stream_options?.include_usage === true } : undefined,
+  );
 }
 
 export async function handleListModels(request: Request): Promise<Response> {

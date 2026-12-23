@@ -202,6 +202,38 @@ try {
     b.status === 403 && b.type === "policy_violation" && b.code === "BLOCK" && Boolean(b.requestId),
   );
 
+  // Streaming: same governed path, answer sent as chunks after inspection.
+  const askStream = async (content) => {
+    const chunks = await client.chat.completions.create({
+      model,
+      messages: [{ role: "user", content }],
+      stream: true,
+    });
+    const s = { chunks: 0, hasContent: false, finish: null, requestId: null };
+    for await (const chunk of chunks) {
+      s.chunks++;
+      s.requestId ??= chunk.nexora?.request_id ?? null;
+      if (chunk.choices[0]?.delta?.content) s.hasContent = true;
+      s.finish = chunk.choices[0]?.finish_reason ?? s.finish;
+    }
+    return s;
+  };
+  const streamed = await askStream("Reply with the single word: ok");
+  evidence.streamed = streamed;
+  step(
+    "streamed completion allowed",
+    streamed,
+    streamed.hasContent && streamed.finish === "stop" && Boolean(streamed.requestId),
+  );
+  const streamBlocked = await refused(() =>
+    askStream("Charge card 4111 1111 1111 1111 exp 12/30 for the renewal."),
+  );
+  step(
+    "restricted data blocked when streaming (403)",
+    streamBlocked,
+    streamBlocked.status === 403 && streamBlocked.code === "BLOCK",
+  );
+
   const replay = await refused(() => ask("Reply with the single word: ok", key));
   step("idempotency replay refused", replay, replay.status === 403);
 
