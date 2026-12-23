@@ -7,7 +7,7 @@ await installModuleStubs();
 
 const { isSealedProviderKey, masterKeyConfigured, openProviderKey, sealProviderKey } =
   await import("../src/lib/nexora/provider-key-crypto.ts");
-const { executeForOrg, orgCredentialResolver, orgCredentialState, credentialSource } =
+const { executeForOrg, orgCredentialResolver, credentialSource } =
   await import("../src/lib/nexora/org-provider-keys.server.ts");
 
 const ORG_A = "00000000-0000-4000-8000-0000000b1001";
@@ -121,7 +121,7 @@ test("crypto: a missing or malformed master key refuses to seal and reports not 
 test("DENY: an organization with no key and no platform access gets nothing, 0 provider calls", async () => {
   const calls = setup({ org_provider_keys: [], org_platform_key_access: [] });
   assert.equal(await credentialSource(ORG_A, "openai"), "none");
-  assert.equal(await orgCredentialState(ORG_A, "openai"), "NOT_CONFIGURED");
+  assert.equal((await orgCredentialResolver(ORG_A))("openai"), "NOT_CONFIGURED");
   await assert.rejects(executeForOrg(ORG_A, MODEL, "hi"), (e) => {
     assert.equal(e.dispatched, false);
     assert.doesNotMatch(String(e.message), new RegExp(PLATFORM_KEY));

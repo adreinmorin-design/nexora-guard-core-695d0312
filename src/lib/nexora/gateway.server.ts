@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { executeForOrg, orgCredentialState } from "./org-provider-keys.server";
+import { executeForOrg, orgCredentialResolver } from "./org-provider-keys.server";
 import { runGovernedRequest, type GatewayStore } from "./pipeline";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
@@ -37,7 +37,7 @@ export function makeStore(context: any, orgId: string): GatewayStore {
       scoped(id);
       // The platform catalogue is read with the service role: it is the
       // allowlist and price source, never the org row.
-      const [row, platform] = await Promise.all([
+      const [row, platform, providers, credentialState] = await Promise.all([
         checked(db.from("models").select("*").eq("org_id", id).eq("model_key", key).maybeSingle()),
         checked(
           admin
@@ -47,22 +47,17 @@ export function makeStore(context: any, orgId: string): GatewayStore {
             .eq("status", "active")
             .maybeSingle(),
         ),
+        checked(db.from("providers").select("id, vendor, status, org_id").eq("org_id", id)),
+        orgCredentialResolver(id),
       ]);
       if (!row) return null;
-      const provider = await checked(
-        db
-          .from("providers")
-          .select("vendor, status, org_id")
-          .eq("org_id", id)
-          .eq("id", row.provider_id)
-          .maybeSingle(),
-      );
+      const provider = providers.find((p: any) => p.id === row.provider_id);
       if (!provider || provider.org_id !== id) throw new Error("Invalid provider workspace.");
       return {
         ...row,
         provider_vendor: provider.vendor,
         provider_status: provider.status,
-        provider_credential_state: await orgCredentialState(id, provider.vendor),
+        provider_credential_state: credentialState(provider.vendor),
         platform:
           platform && platform.model_key === key && platform.status === "active"
             ? {

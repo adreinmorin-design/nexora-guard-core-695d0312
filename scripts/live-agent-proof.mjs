@@ -67,7 +67,7 @@ async function post(path, body, token) {
   } catch {
     json = null;
   }
-  return { status: res.status, json };
+  return { status: res.status, json, placement: res.headers.get("cf-placement") };
 }
 
 const modelTask = (prompt, idempotencyKey = randomUUID()) => ({
@@ -162,7 +162,9 @@ try {
   const sentAt = performance.now();
   const allowed = await post("/api/agent", modelTask("Reply with the single word: ok", key), token);
   const a = summarize(allowed);
-  // Time NEXORA and the network add on top of the model provider (runner to Worker included).
+  // Where Cloudflare ran the Worker ("remote-IAD" = placed near the database), and the time
+  // NEXORA and the network add on top of the model provider (runner to Worker included).
+  a.placement = allowed.placement;
   a.addedLatencyMs = Math.round(performance.now() - sentAt - Number(a.usage?.latency ?? 0));
   evidence.allowed = a;
   step(
