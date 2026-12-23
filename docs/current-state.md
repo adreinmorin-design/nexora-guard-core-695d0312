@@ -492,3 +492,9 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
 - A governed model request's record, findings, approval, audit event and settlement
   are written together or not at all. RUNTIME_VERIFIED for allowed and
   blocked agent requests; the approval branch and console path are test-only. Details: `atomic_final_record` in `docs/verification-ledger.yaml`.
+
+## 2026-12-23 — Streaming requests
+
+- IMPLEMENTED: `stream: true` works on `/v1/chat/completions`; the inspected answer is sent as
+  chunks, so first words do not arrive sooner. NOT_VERIFIED live. Details: `openai_streaming` in
+  `docs/verification-ledger.yaml`.
