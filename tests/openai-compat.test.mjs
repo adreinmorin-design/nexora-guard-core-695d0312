@@ -680,7 +680,7 @@ test("agent model call stays inside the 50-call Workers limit under audit conten
     assert.equal(db.headConflicts.length, 0);
     assert.equal(fetchCalls.length, 1);
     const total = db.counter.calls + fetchCalls.length;
-    assert.ok(total <= 47, `${total} outgoing calls`);
+    assert.ok(total <= 45, `${total} outgoing calls`);
     assert.ok(db.rpcCalls.some((c) => c.args.p_settlement === "settle"));
 
     // Every stage is still recorded, in order, for this org, agent and execution.
@@ -696,6 +696,31 @@ test("agent model call stays inside the 50-call Workers limit under audit conten
       assert.equal(e.execution_id, events[0].execution_id);
     }
   });
+});
+
+test("a request links its own audit events without re-reading the head; a stale head is re-read", async () => {
+  for (const [conflicts, reads] of [
+    [[], 1],
+    // The second append's known head was overtaken by another request.
+    [[false, true, false, false], 2],
+  ])
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      db.headConflicts = [...conflicts];
+      let headReads = 0;
+      interceptReads(db, async (name, run) => {
+        if (name === "governance_audit_heads") headReads++;
+        return run();
+      });
+      const { res } = await postChat();
+      assert.equal(res.status, 200);
+      assert.equal(fetchCalls.length, 1);
+      assert.equal(headReads, reads);
+      const events = db.tables.governance_events;
+      assert.equal(events.length, 3);
+      if (!conflicts.length)
+        for (const i of [1, 2])
+          assert.equal(events[i].p_expected_previous_hash, events[i - 1].p_event_hash);
+    });
 });
 
 // Wraps every table read so a test can observe or fail it.

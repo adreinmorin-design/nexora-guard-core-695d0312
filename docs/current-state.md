@@ -485,7 +485,7 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
 
 - Baseline measured live: NEXORA added 3.1 s at the median to a governed model request (provider
   itself 0.7 s). IMPLEMENTED: independent reads run together and the Worker is placed next to the
-  database. NOT_VERIFIED live. Details: `added_request_latency` in `docs/verification-ledger.yaml`.
+  database. Live after deployment: 1.5 s (2 requests); the 0.5 s target is not met. Details: `added_request_latency` in `docs/verification-ledger.yaml`.
 
 ## 2026-12-23 — One final record per request
 

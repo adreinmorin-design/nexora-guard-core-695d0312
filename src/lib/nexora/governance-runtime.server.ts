@@ -311,20 +311,26 @@ export async function appendGovernanceDecision(input: {
   reason: string;
   evaluatedContext: unknown;
   attributes?: Record<string, unknown>;
+  /** The head this request's previous append returned; the database refuses it if stale. */
+  knownHead?: { chain_position: number; event_hash: string } | null;
 }): Promise<{ eventId: string; spanId: string; eventHash: string; chainPosition: number }> {
   const eventId = crypto.randomUUID();
   const spanId = newSpanId();
   const timestamp = new Date().toISOString();
   const evaluatedContextHash = await hashGovernanceContext(input.evaluatedContext);
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const head = await checked<any>(
-      admin
-        .from("governance_audit_heads")
-        .select("chain_position,event_hash")
-        .eq("org_id", input.orgId)
-        .maybeSingle(),
-    );
+  // Trying a known head first does not use up one of the three fresh reads.
+  for (let attempt = input.knownHead ? -1 : 0; attempt < 3; attempt++) {
+    const head =
+      attempt < 0
+        ? input.knownHead
+        : await checked<any>(
+            admin
+              .from("governance_audit_heads")
+              .select("chain_position,event_hash")
+              .eq("org_id", input.orgId)
+              .maybeSingle(),
+          );
     const chainPosition = Number(head?.chain_position ?? 0) + 1;
     const previousEventHash = head?.event_hash ?? null;
     const hashInput: GovernanceHashInput = {
@@ -434,6 +440,7 @@ export function createGovernanceDecisionRecorder(input: {
   traceId: string;
   identity: GovernanceIdentity;
 }) {
+  let knownHead: { chain_position: number; event_hash: string } | null = null;
   return async (
     event: GovernanceDecisionEvent,
   ): Promise<{
@@ -450,7 +457,9 @@ export function createGovernanceDecisionRecorder(input: {
       traceId: input.traceId,
       identity: input.identity,
       ...event,
+      knownHead,
     });
+    knownHead = { chain_position: evidence.chainPosition, event_hash: evidence.eventHash };
 
     if (!["DENY_ACTION", "DENY_EXECUTION", "QUARANTINE"].includes(event.decision)) {
       return { ...evidence, terminated: false };
@@ -488,6 +497,7 @@ export function createGovernanceDecisionRecorder(input: {
 
     if (risk.terminated && event.decision !== "QUARANTINE") {
       await appendGovernanceDecision({
+        knownHead,
         orgId: input.orgId,
         executionId: input.executionId,
         intentId: input.intent.id,
