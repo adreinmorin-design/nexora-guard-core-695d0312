@@ -50,6 +50,15 @@ accepted only for this repository, from the `main` branch, for a `schedule` or `
 run of a workflow in this repository. Anything else, or an unreachable key set, is refused.
 Set `NEXORA_OPS_GITHUB_REPOSITORY` only if the repository is renamed.
 
+## Key provisioning
+
+`.github/workflows/provision-secrets.yml` generates the signing key and the customer-key
+encryption key on the runner and stores them as Worker secrets. Nobody sees the values, so
+**there is no backup**. Losing the signing key is harmless to old checkpoints (they verify with
+the pinned public key); losing the encryption key means customers must re-enter provider keys.
+The live key id is `a0b2d3c3888e0d03`, public `x` value
+`AuCJIemI5A2q1cCA4oCZYc_d_Z4xsRDrrxVs96vw9G4` (pinned 2026-12-23).
+
 ## Limits (stated plainly)
 
 - Anyone who holds the signing key AND the database could re-sign a rewritten history. Keep the
