@@ -17,10 +17,14 @@ await installModuleStubs();
 function createFakeDb(seed) {
   const tables = structuredClone(seed);
   const rpcCalls = [];
+  // Database calls made, counted like Workers counts outgoing requests, and one entry per
+  // audit append attempt: true refuses it as if another request had moved the chain head.
+  const counter = { calls: 0, headConflicts: [] };
   const table = (name) => (tables[name] ??= []);
   const db = {
     tables,
     rpcCalls,
+    counter,
     from(name) {
       const state = { op: "select", filters: [], limit: null, mode: "many", payload: null };
       const builder = {
@@ -94,6 +98,7 @@ function createFakeDb(seed) {
         return { data: rows, error: null };
       };
       const run = () => {
+        counter.calls += 1;
         if (state.op === "select") return finish(matches());
         if (state.op === "insert") {
           const rows = (Array.isArray(state.payload) ? state.payload : [state.payload]).map(
@@ -126,7 +131,10 @@ function createFakeDb(seed) {
     },
     async rpc(fn, args) {
       rpcCalls.push({ fn, args });
+      counter.calls += 1;
       if (fn === "nexora_append_governance_event") {
+        if (counter.headConflicts.shift())
+          return { data: null, error: { message: "Governance audit chain head changed" } };
         table("governance_events").push({
           org_id: args.p_org,
           execution_id: args.p_execution_id,
@@ -401,6 +409,59 @@ test("ALLOW: granted, approved tool on an allowlisted origin is dispatched once 
     assert.equal(policyEvent.args.p_policy_version, 3, "policy version recorded");
     const execution = db.tables.governed_executions.find((e) => e.id === result.executionId);
     assert.equal(execution.workflow_outcome, "COMPLETED");
+  });
+});
+
+// Workers refuses the 51st outgoing call of a request on the free plan. Hitting that after
+// the remote tool ran would lose its audit row and report an executed call as failed.
+test("agent tool call stays inside the 50-call Workers limit under audit contention", async () => {
+  const { Route } = await import("../src/routes/api.agent.ts");
+  const token = "nxr_" + "e".repeat(64);
+  const token_hash = await hashCredential(token);
+  const data = { agents: (rows) => rows.map((r) => ({ ...r, token_hash })) };
+  await withSetup({ data }, async ({ db, server }) => {
+    db.counter.headConflicts = [true, true, false, true, true, false];
+    const res = await Route.options.server.handlers.POST({
+      request: new Request("https://app.example/api/agent", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          kind: "tool",
+          toolId: TOOL,
+          arguments: { q: "quarterly report" },
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      }),
+    });
+    const body = await res.json();
+    assert.equal(body.status, "completed", JSON.stringify(body));
+    assert.equal(db.counter.headConflicts.length, 0);
+    assert.equal(server.toolCalls().length, 1);
+    const total = db.counter.calls + server.calls.length;
+    assert.ok(total <= 50, `${total} outgoing calls`);
+
+    // Every stage is still recorded, in order, for this org, agent and execution.
+    const events = db.tables.execution_events;
+    assert.deepEqual(
+      events.map((e) => `${e.stage}:${e.status}`),
+      [
+        "identity:passed",
+        "permissions:passed",
+        "pii:passed",
+        "injection:passed",
+        "budget:not_applicable",
+        "provider_selection:passed",
+        "tool_authorization:passed",
+        "execution:running",
+        "execution:completed",
+        "audit:completed",
+      ],
+    );
+    for (const e of events) {
+      assert.equal(e.org_id, ORG);
+      assert.equal(e.agent_id, AGENT);
+      assert.equal(e.execution_id, body.executionId);
+    }
   });
 });
 

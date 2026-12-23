@@ -4,7 +4,7 @@ import { runGovernedRequest, type GatewayStore } from "./pipeline";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
-import { createExecutionTracer, writeExecutionEvent } from "./execution-trace.server";
+import { createExecutionTracer } from "./execution-trace.server";
 import { loadFingerprintSet } from "./fingerprints.server";
 import {
   createGovernanceDecisionRecorder,
@@ -241,10 +241,12 @@ export async function runConsoleRequest(
     throw new Error("AI execution is disabled by organization controls.");
   }
 
-  await writeExecutionEvent({
+  const tracer = createExecutionTracer({
     orgId,
     executionId: governed.executionId,
     actorType: "user",
+  });
+  await tracer.trace({
     stage: "identity",
     status: "passed",
     summary: "Authenticated user identity resolved to organization membership.",
@@ -267,10 +269,7 @@ export async function runConsoleRequest(
     ].includes(m.role),
   );
   if (!authorized) {
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      actorType: "user",
+    await tracer.trace({
       stage: "permissions",
       status: "blocked",
       summary: "User role cannot execute governed AI requests.",
@@ -294,10 +293,7 @@ export async function runConsoleRequest(
     throw new Error("This role cannot execute gateway requests.");
   }
 
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    actorType: "user",
+  await tracer.trace({
     stage: "permissions",
     status: "passed",
     summary: "User role is authorized for governed AI execution.",
@@ -340,11 +336,6 @@ export async function runConsoleRequest(
     });
   }
 
-  const tracer = createExecutionTracer({
-    orgId,
-    executionId: governed.executionId,
-    actorType: "user",
-  });
   try {
     const outcome = await runGovernedRequest({
       store: makeStore(context, orgId),

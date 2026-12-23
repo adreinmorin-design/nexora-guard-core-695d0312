@@ -85,11 +85,6 @@ function toRow(event: ExecutionTraceEvent) {
   };
 }
 
-export async function writeExecutionEvent(event: ExecutionTraceEvent): Promise<void> {
-  const { error } = await (supabaseAdmin as any).from("execution_events").insert(toRow(event));
-  if (error) throw new Error("Execution trace persistence unavailable.");
-}
-
 /**
  * Batches a request's stage events. Workers cap outgoing calls per request (50 on the
  * free plan); one insert per stage put a normal request exactly at that cap, so an audit

@@ -5,7 +5,6 @@ import { executeForOrg, orgCredentialResolver } from "./org-provider-keys.server
 import { agentBearer, hashCredential } from "./agent-credentials";
 import { canonicalVendor, modelKeyVendor } from "./vendors";
 import type { PolicyRecord } from "./policy-engine";
-import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
 import { createExecutionTracer } from "./execution-trace.server";
 import {
@@ -378,8 +377,9 @@ export async function runAgentOperation(
   agentId: string,
   input: import("./agent-input").AgentTaskInput,
 ) {
-  // executeAgentModel makes this same check first; repeating it wastes the call budget.
-  if (input.kind !== "model") await activeAgent(orgId, agentId);
+  // executeAgentModel and executeTool make this same check first; repeating it wastes the
+  // call budget.
+  if (input.kind !== "model" && input.kind !== "tool") await activeAgent(orgId, agentId);
   await requireAiExecutionAllowed(orgId, "agent");
   if (input.kind === "model")
     return executeAgentModel(orgId, agentId, input, undefined, {
@@ -387,7 +387,6 @@ export async function runAgentOperation(
       ...(input.objective ? { objective: input.objective } : {}),
     });
   if (input.kind === "tool") {
-    await requireOrgEntitlement(orgId, "mcp_controls");
     return (await import("./mcp.server")).executeTool(orgId, agentId, {
       toolId: input.toolId,
       arguments: input.arguments,

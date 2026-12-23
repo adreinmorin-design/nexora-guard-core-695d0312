@@ -475,6 +475,8 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
   batched. RUNTIME_VERIFIED for uncontended agent model calls only: 39 calls live (was 50), and the
   agent, MCP and OpenAI/export proofs passed when run together (runs 51233496589, 51233500134,
   51233503895).
+- IMPLEMENTED (test-only): allowed agent tool calls went from 52 calls to 41. At 52 the tool would
+  have run and its audit row been lost; no tool call has completed live yet.
 - NOT_VERIFIED live: completion under audit-chain contention (regression test only). Maximum
-  retries on every audit append can still exceed 50, and tool and console calls have no call-count
-  test. Details: `worker_outgoing_call_budget` in `docs/verification-ledger.yaml`.
+  retries on every audit append can still exceed 50, and console and human-approved calls have no
+  call-count test. Details: `worker_outgoing_call_budget` in `docs/verification-ledger.yaml`.

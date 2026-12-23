@@ -7,7 +7,7 @@ import { withMcp, validateMcpEndpoint } from "./mcp-transport";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
-import { writeExecutionEvent } from "./execution-trace.server";
+import { createExecutionTracer } from "./execution-trace.server";
 import { inspect } from "./dlp";
 import {
   createGovernanceDecisionRecorder,
@@ -171,11 +171,13 @@ export async function executeTool(
     identity,
   });
 
-  await writeExecutionEvent({
+  const tracer = createExecutionTracer({
     orgId,
     executionId: governed.executionId,
-    agentId,
     actorType: "agent",
+    agentId,
+  });
+  await tracer.trace({
     stage: "identity",
     status: "passed",
     summary: "Agent identity resolved before governed tool execution.",
@@ -193,6 +195,7 @@ export async function executeTool(
     requestId: string | null = null,
     approvalId: string | null = null,
   ) => {
+    await tracer.flush();
     await finalizeGovernedExecution({
       orgId,
       executionId: governed.executionId,
@@ -242,11 +245,7 @@ export async function executeTool(
   try {
     await requireAiExecutionAllowed(orgId, "agent");
   } catch {
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "permissions",
       status: "blocked",
       summary: "Organization AI controls denied agent tool execution.",
@@ -375,11 +374,7 @@ export async function executeTool(
   try {
     await requireCapability(orgId, agentId, tool.required_capability);
   } catch {
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "tool_authorization",
       status: "blocked",
       summary: "Agent lacks the capability required for this tool.",
@@ -413,11 +408,7 @@ export async function executeTool(
       .maybeSingle(),
   );
   if (!grant) {
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "tool_authorization",
       status: "blocked",
       summary: "Agent has no explicit grant for this tool.",
@@ -528,21 +519,13 @@ export async function executeTool(
   const injectionDetections = rawDetections.filter((d) => injectionCategories.has(d.category));
   const piiDetections = rawDetections.filter((d) => !injectionCategories.has(d.category));
 
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "permissions",
     status: "passed",
     summary: `Agent capability ${tool.required_capability} and explicit tool grant are authorized.`,
     detail: { capability: tool.required_capability, grantId: grant.id },
   });
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "pii",
     status: piiDetections.length ? "redacted" : "passed",
     summary: piiDetections.length
@@ -552,11 +535,7 @@ export async function executeTool(
       detections: piiDetections.map((d) => ({ category: d.category, severity: d.severity })),
     },
   });
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "injection",
     status: injectionDetections.length ? "blocked" : "passed",
     summary: injectionDetections.length
@@ -569,20 +548,12 @@ export async function executeTool(
       })),
     },
   });
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "budget",
     status: "not_applicable",
     summary: "MCP tool call has no model-provider token charge in the Nexora budget meter.",
   });
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "provider_selection",
     status: "passed",
     summary: `MCP server selected for ${tool.remote_name}.`,
@@ -611,11 +582,7 @@ export async function executeTool(
           ? "ALLOW_WITH_TRANSFORMATION"
           : "ALLOW";
 
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "tool_authorization",
     status:
       preToolDecision === "DENY_ACTION" || preToolDecision === "REQUIRE_APPROVAL"
@@ -715,11 +682,7 @@ export async function executeTool(
         .select("id")
         .single(),
     );
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "execution",
       status: "blocked",
       summary: "Tool execution stopped; scoped human approval is required.",
@@ -738,11 +701,7 @@ export async function executeTool(
     );
   }
 
-  await writeExecutionEvent({
-    orgId,
-    executionId: governed.executionId,
-    agentId,
-    actorType: "agent",
+  await tracer.trace({
     stage: "execution",
     status: "running",
     summary: "Remote MCP tool dispatch authorized.",
@@ -903,27 +862,20 @@ export async function executeTool(
     const transformed =
       preToolDecision === "ALLOW_WITH_TRANSFORMATION" ||
       postToolDecision === "ALLOW_WITH_TRANSFORMATION";
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "execution",
       status: "completed",
       summary: transformed
         ? "Remote tool execution completed with governed transformation."
         : "Remote tool execution completed and response controls passed.",
     });
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "audit",
       status: "completed",
       summary: "Tool invocation and governance evidence persisted.",
       detail: { invocationId: invocation.id, traceId: governed.traceId },
     });
+    await tracer.flush();
     await finishInvocation(
       "completed",
       transformed ? "REDACT" : "ALLOW",
@@ -966,15 +918,12 @@ export async function executeTool(
       evaluatedContext: { toolId: tool.id, invocationId: invocation.id },
       attributes: {},
     });
-    await writeExecutionEvent({
-      orgId,
-      executionId: governed.executionId,
-      agentId,
-      actorType: "agent",
+    await tracer.trace({
       stage: "execution",
       status: "failed",
       summary: "Tool call could not be verified or completed.",
     });
+    await tracer.flush();
     await finishInvocation(
       "tool_error",
       "BLOCK",

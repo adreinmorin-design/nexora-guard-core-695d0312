@@ -742,8 +742,8 @@ export const decideApproval = createServerFn({ method: "POST" })
     if (!ws.roles.some((r) => GOV_ROLES.includes(r))) {
       throw new Error("Forbidden: you are not an approver in this organization.");
     }
-    await requireOrgEntitlement(ws.orgId, "human_approvals");
 
+    // decideAndExecute checks the human_approvals entitlement before deciding.
     const { decideAndExecute } = await import("./nexora/gateway.server");
     return decideAndExecute(context, ws.orgId, data.id, data.decision);
   });

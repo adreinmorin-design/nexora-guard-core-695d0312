@@ -99,7 +99,8 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 - **Busy organizations no longer lose the end of a request.** When several agents ran at once, a
   request could be stopped after the model answered, before its final audit entry and cost
-  settlement were written. Requests now make fewer outgoing calls, leaving room for both.
+  settlement were written. Model and tool requests now make fewer outgoing calls, leaving room
+  for both.
 - **The agent and console-user views of Requests show older activity.** Filtering requests by source now
   happens before the newest-100 limit, so agent requests are not hidden behind newer human traffic.
 - **Examples and defaults only use models that can run.** The Integrations & API examples and the
