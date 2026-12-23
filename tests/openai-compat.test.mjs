@@ -698,6 +698,40 @@ test("agent model call stays inside the 50-call Workers limit under audit conten
   });
 });
 
+// Added delay is back-to-back database rounds times the network round trip (about 70 ms live).
+test("governed request keeps its back-to-back database rounds low", async () => {
+  await withEnv({}, async ({ db }) => {
+    let inFlight = 0;
+    let rounds = 0;
+    const timed = async (run) => {
+      if (inFlight++ === 0) rounds++;
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      return run();
+    };
+    interceptReads(db, (_, run) => timed(run));
+    const rpc = db.rpc;
+    db.rpc = function (fn, args) {
+      return timed(() => rpc.call(this, fn, args));
+    };
+    const { res } = await postChat();
+    assert.equal(res.status, 200);
+    assert.ok(rounds <= 16, `${rounds} rounds`);
+  });
+});
+
+for (const role of ["viewer", null])
+  test(`DENY: agent owner ${role ? "demoted to viewer" : "removed"} -> no reservation, no provider call`, async () => {
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      if (role) for (const m of db.tables.org_members) m.role = role;
+      else db.tables.org_members = [];
+      const { res } = await postChat();
+      assert.notEqual(res.status, 200);
+      assert.equal(fetchCalls.length, 0);
+      assert.ok(!db.rpcCalls.some((c) => c.fn === "nexora_reserve"));
+    });
+  });
+
 test("a request links its own audit events without re-reading the head; a stale head is re-read", async () => {
   for (const [conflicts, reads] of [
     [[], 1],
@@ -774,6 +808,9 @@ for (const name of [
   "sensitive_value_fingerprints",
   "models",
   "platform_models",
+  "providers",
+  "agent_capabilities",
+  "org_members",
   "policies",
   "budgets",
 ])

@@ -61,11 +61,6 @@ export async function credentialSource(orgId: string, vendor: string): Promise<C
   return sourceFor(await loadSources(orgId), vendor);
 }
 
-/** Readiness of one vendor for one organization (replaces the platform-wide check). */
-export async function orgCredentialState(orgId: string, vendor: string): Promise<ReadinessState> {
-  return stateFor(await credentialSource(orgId, vendor), vendor);
-}
-
 /** One lookup, then a synchronous readiness function for listing many models. */
 export async function orgCredentialResolver(
   orgId: string,

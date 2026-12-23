@@ -851,14 +851,19 @@ verification_session_2026_11_25:
     change: "The pipeline's six independent reads run together, as do the model/catalogue and capability/agent reads; the Worker is placed next to the database (placement.region aws:us-east-1). No check was removed and nothing is cached between requests."
     evidence: "tests/openai-compat.test.mjs: 'governed request reads its policy inputs together' (fails before the change) and 'DENY: a failed <table> read' for each of the six tables (0 reservations, 0 provider calls). wrangler 4.164.0 dry run accepts the placement setting."
     live_result: "2026-12-23, deploy run 51335099356 (merge 7a4da12), same SQL measure: 1468 and 1599 ms added (2 requests), against a 3140 ms median before. As seen by the caller, live agent proof run 51335398838: 2604 ms added. Agent 51335398838, MCP 51335402758 and OpenAI/export 51335406910 proofs passed together; 2 of 2 reservations settled. Each database call still takes about 70 ms, although the database itself answers in 0.2 to 10 ms, so fewer sequential calls is the remaining lever."
-    follow_up: "IMPLEMENTED, not deployed: a request reuses the audit head its own previous append returned (the database still refuses a stale one), removing two reads; and the final record is one call (atomic_final_record)."
+    live_result_2: "2026-12-23, deploy run 51389993093, same SQL measure: 1289 and 1375 ms added (2 requests, after follow_up)."
+    follow_up: "Deployed: a request reuses the audit head its own previous append returned (the database still refuses a stale one), removing two reads; and the final record is one call (atomic_final_record)."
+    follow_up_2: "IMPLEMENTED, not deployed: model, provider, catalogue and key-source reads run together; organization controls and agent capability are read together and judged in order; the owner's membership and roles are one read. Reads and function calls fall from 20 to 16 back-to-back rounds (tests/openai-compat.test.mjs 'keeps its back-to-back database rounds low'), with deny tests for failed provider, capability and membership reads and for a removed or demoted owner. The live agent proof now also reports the cf-placement response header, to show where the Worker ran."
     not_verified: "The under-0.5 s target is not met. Two requests are too few for a reliable median."
   atomic_final_record:
-    status: IMPLEMENTED
-    verification_status: NOT_VERIFIED
+    status: DEPLOYED
+    verification_status: RUNTIME_VERIFIED
+    verified_scope: allowed and blocked agent model requests only (see not_verified for approval, console and failure paths)
     scope: "The request, findings, approval, gateway.request audit event and settlement of a governed model request are written in one transaction (nexora_finalize_request), for agents and the console. Tool calls keep their own path."
     evidence: "tests/database.test.mjs 'nexora_finalize_request writes the whole final record or none of it' (rollback at each part, foreign agent/intent/execution refused, payload org_id ignored, service_role only, re-apply safe). Mutations caught: agent check, tenant source, revoke, settlement. Agent model call under audit contention: at most 45 outgoing calls."
-    not_verified: "Migration 20261223000100 is not applied live; it must be applied before this code is deployed. The execution outcome and stage trace events are still written separately after the final record."
+    live_migration: "20261223000100 applied 2026-12-23; readback: live function body identical to the repository file (md5 0e9b3b9ca1e980d532620b47ddf8c34c), empty search_path, executable by service_role and not by anon or authenticated."
+    live_result: "2026-12-23, deploy run 51389993093 (merge 85223ec); agent 51390385359, MCP 51390389546 and OpenAI/export 51390394414 proofs passed together. SQL readback of all 4 agent model requests (2 completed: ab498bf1, f2eac9f6; 2 blocked: 778e99be, 600dedb8): each has one gateway.request audit event, and its findings, with the same transaction timestamp as the request row; both holds settled; the blocked requests took no hold."
+    not_verified: "Live: the approval branch, the console path, the zero-cost release and a mid-write failure (all test-only). The execution outcome and stage trace events are still written separately after the final record."
   live_mcp_path:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED

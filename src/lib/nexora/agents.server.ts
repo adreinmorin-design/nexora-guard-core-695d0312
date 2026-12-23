@@ -57,10 +57,10 @@ export async function activeAgent(orgId: string, agentId: string) {
   )
     throw new Error("Agent is inactive or its credential has expired.");
   const owner = await checked(
-    db.from("org_members").select("id").eq("org_id", orgId).eq("user_id", agent.owner_id).limit(1),
+    db.from("org_members").select("role").eq("org_id", orgId).eq("user_id", agent.owner_id),
   );
   if (!owner.length) throw new Error("Agent owner is no longer a member.");
-  return agent;
+  return { ...agent, ownerRoles: owner.map((m: any) => m.role) };
 }
 
 export async function requireCapability(orgId: string, agentId: string, capability: string) {
@@ -80,9 +80,6 @@ export async function requireCapability(orgId: string, agentId: string, capabili
   ]);
   if (!rows.length) throw new Error("Agent lacks the required capability.");
   if (agent) {
-    const roles = await checked(
-      db.from("org_members").select("role").eq("org_id", orgId).eq("user_id", agent.owner_id),
-    );
     const allowed =
       capability === "findings:resolve"
         ? ["platform_admin", "org_admin", "security_admin"]
@@ -96,7 +93,7 @@ export async function requireCapability(orgId: string, agentId: string, capabili
               "agent_admin",
               "developer",
             ];
-    if (!roles.some((r: any) => allowed.includes(r.role)))
+    if (!agent.ownerRoles.some((role: string) => allowed.includes(role)))
       throw new Error("Agent owner no longer has permission for this action.");
   }
 }
@@ -221,6 +218,9 @@ export async function executeAgentModel(
     };
   }
 
+  // Both checks are read together and judged in order: controls first, then capability.
+  const capability = requireCapability(orgId, agentId, "model:invoke");
+  capability.catch(() => {});
   let controls: Awaited<ReturnType<typeof requireAiExecutionAllowed>>;
   try {
     controls = await requireAiExecutionAllowed(orgId, "agent");
@@ -254,7 +254,7 @@ export async function executeAgentModel(
   }
 
   try {
-    await requireCapability(orgId, agentId, "model:invoke");
+    await capability;
   } catch {
     await tracer.trace({
       stage: "permissions",
@@ -344,7 +344,6 @@ export async function executeAgentModel(
       execute: (modelKey, prompt) => executeForOrg(orgId, modelKey, prompt),
     });
 
-    await tracer.flush();
     const governanceOutcome = legacyActionToPolicyOutcome(outcome.decision);
     const workflowOutcome = executionOutcomeForLegacyResult({
       action: outcome.decision,
@@ -352,12 +351,15 @@ export async function executeAgentModel(
       providerExecuted: !["blocked", "pending_approval", "duplicate"].includes(outcome.status),
       redacted: outcome.decision === "REDACT",
     });
-    await finalizeGovernedExecution({
-      orgId,
-      executionId: governed.executionId,
-      workflowOutcome,
-      governanceOutcome,
-    });
+    await Promise.all([
+      tracer.flush(),
+      finalizeGovernedExecution({
+        orgId,
+        executionId: governed.executionId,
+        workflowOutcome,
+        governanceOutcome,
+      }),
+    ]);
     return {
       ...outcome,
       intentId: intent.id,
