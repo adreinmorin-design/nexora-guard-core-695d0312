@@ -834,6 +834,7 @@ verification_session_2026_11_25:
   worker_outgoing_call_budget:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED
+    verified_scope: "uncontended governed agent model calls (39 calls live); completion under audit-chain contention is test-only (see not_verified)"
     scope: "A governed agent model call must finish its final audit and settlement inside the 50 outgoing calls Workers allows per request on the free plan."
     defect: "Agent proof run 51226940265 (2026-12-23, run alongside the MCP and OpenAI/export proofs) FAILED: the governed request returned 403 after the provider had answered. Request 12fe7a42-930a-41b6-b5ff-5dad7b4f1e2a was saved, but no gateway.request audit row, no audit:completed trace and no settlement were written; reservation 8aa7c481-d3b2-4763-b437-4c092be8306e ($0.000515) stays unsettled. Supabase edge logs: an uncontended request made 49 database calls plus 1 provider call = 50; the failed one also took two audit-chain-head retries (2 calls each), so its final audit write was call 51 and never reached Supabase. The rerun alone, 51227311552, passed every step. The failure was closed (no output returned) but the final audit was missing."
     fix: "createExecutionTracer batches execution_events (on a block, before dispatch, and at the end) instead of one insert per stage, and runAgentOperation no longer repeats the active-agent check for model calls. Governance and security audit writes are unchanged and still fail closed."
