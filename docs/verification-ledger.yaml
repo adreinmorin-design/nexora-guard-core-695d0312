@@ -856,8 +856,9 @@ verification_session_2026_11_25:
     follow_up_2: "IMPLEMENTED, not deployed: model, provider, catalogue and key-source reads run together; organization controls and agent capability are read together and judged in order; the owner's membership and roles are one read. Reads and function calls fall from 20 to 16 back-to-back rounds (tests/openai-compat.test.mjs 'keeps its back-to-back database rounds low'), with deny tests for failed provider, capability and membership reads and for a removed or demoted owner. The live agent proof now also reports the cf-placement response header, to show where the Worker ran."
     not_verified: "The under-0.5 s target is not met. Two requests are too few for a reliable median."
   atomic_final_record:
-    status: RUNTIME_VERIFIED
+    status: DEPLOYED
     verification_status: RUNTIME_VERIFIED
+    verified_scope: allowed and blocked agent model requests only (see not_verified for approval, console and failure paths)
     scope: "The request, findings, approval, gateway.request audit event and settlement of a governed model request are written in one transaction (nexora_finalize_request), for agents and the console. Tool calls keep their own path."
     evidence: "tests/database.test.mjs 'nexora_finalize_request writes the whole final record or none of it' (rollback at each part, foreign agent/intent/execution refused, payload org_id ignored, service_role only, re-apply safe). Mutations caught: agent check, tenant source, revoke, settlement. Agent model call under audit contention: at most 45 outgoing calls."
     live_migration: "20261223000100 applied 2026-12-23; readback: live function body identical to the repository file (md5 0e9b3b9ca1e980d532620b47ddf8c34c), empty search_path, executable by service_role and not by anon or authenticated."
