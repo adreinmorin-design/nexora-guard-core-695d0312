@@ -4,7 +4,7 @@ import { runGovernedRequest, type GatewayStore } from "./pipeline";
 import type { PolicyRecord } from "./policy-engine";
 import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
-import { writeExecutionEvent } from "./execution-trace.server";
+import { createExecutionTracer, writeExecutionEvent } from "./execution-trace.server";
 import { loadFingerprintSet } from "./fingerprints.server";
 import {
   createGovernanceDecisionRecorder,
@@ -340,6 +340,11 @@ export async function runConsoleRequest(
     });
   }
 
+  const tracer = createExecutionTracer({
+    orgId,
+    executionId: governed.executionId,
+    actorType: "user",
+  });
   try {
     const outcome = await runGovernedRequest({
       store: makeStore(context, orgId),
@@ -351,20 +356,11 @@ export async function runConsoleRequest(
       governanceDecision: async (event) => {
         await recordDecision(event);
       },
-      trace: (event) =>
-        writeExecutionEvent({
-          orgId,
-          executionId: governed.executionId,
-          actorType: "user",
-          stage: event.stage,
-          status: event.status,
-          summary: event.summary,
-          ...(event.detail ? { detail: event.detail } : {}),
-          requestId: event.requestId ?? null,
-        }),
+      trace: tracer.trace,
       execute: (modelKey, prompt) => executeForOrg(orgId, modelKey, prompt),
     });
 
+    await tracer.flush();
     const governanceOutcome = legacyActionToPolicyOutcome(outcome.decision);
     const workflowOutcome = executionOutcomeForLegacyResult({
       action: outcome.decision,
@@ -385,6 +381,7 @@ export async function runConsoleRequest(
       traceId: governed.traceId,
     };
   } catch (error) {
+    await tracer.flush();
     await finalizeGovernedExecution({
       orgId,
       executionId: governed.executionId,

@@ -206,7 +206,8 @@ try {
     });
     if (await row.count()) {
       await row.last().getByRole("button", { name: "Disconnect & revoke access" }).click();
-      await page.waitForLoadState("networkidle", { timeout });
+      // Shown only once the revocation has been saved.
+      await row.last().getByText("No active credential").waitFor({ timeout });
       step("agent disconnected in the console", {}, true);
     } else if (token) {
       step("agent disconnected in the console", { error: "agent row not found" }, false);

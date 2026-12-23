@@ -34,10 +34,16 @@ const CARD = "4111 1111 1111 1111";
 function fakeDb(tables) {
   const rpcCalls = [];
   const writes = [];
+  const counter = { calls: 0 };
   return {
     tables,
     rpcCalls,
     writes,
+    // Database calls made, counted like Workers counts outgoing requests.
+    counter,
+    // One entry per audit append attempt: true refuses it as if another request had
+    // moved the chain head.
+    headConflicts: [],
     from(name) {
       const state = { op: "select", filters: [], mode: "many", payload: null };
       const rows = () => (tables[name] ?? []).filter((r) => state.filters.every((f) => f(r)));
@@ -53,6 +59,7 @@ function fakeDb(tables) {
         return { data, error: null };
       };
       const run = () => {
+        counter.calls += 1;
         if (state.op !== "select") {
           writes.push({ table: name, op: state.op, payload: state.payload });
           if (state.op === "insert") {
@@ -87,6 +94,7 @@ function fakeDb(tables) {
     },
     async rpc(fn, args) {
       rpcCalls.push({ fn, args });
+      counter.calls += 1;
       if (fn === "nexora_claim_agent") {
         const agent = (tables.agents ?? []).find(
           (a) => a.id === args.p_agent && a.token_hash === args.p_hash && a.status === "active",
@@ -103,6 +111,8 @@ function fakeDb(tables) {
         };
       }
       if (fn === "nexora_append_governance_event") {
+        if (this.headConflicts.shift())
+          return { data: null, error: { message: "Governance audit chain head changed" } };
         const events = (tables.governance_events ??= []);
         events.push(args);
         return { data: events.length, error: null };
@@ -638,6 +648,63 @@ for (const role of ["user", "system", "assistant", "developer"]) {
 // ---------------------------------------------------------------------------
 // Approval, budget and provider-error mapping (same pipeline outcomes)
 // ---------------------------------------------------------------------------
+
+// Workers refuses the 51st outgoing call of a request on the free plan. On 2026-12-23 a
+// contended request hit that after the provider had answered: no final audit, no settlement.
+test("agent model call stays inside the 50-call Workers limit under audit contention", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    db.headConflicts = [true, true, false, true, true, false];
+    const res = await AGENT_POST({
+      request: new Request("https://app.example/api/agent", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${REAL_TOKEN}` },
+        body: JSON.stringify({
+          kind: "model",
+          modelKey: MODEL,
+          prompt: "Say hello.",
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      }),
+    });
+    assert.equal(res.status, 200, JSON.stringify(await res.json()));
+    assert.equal(db.headConflicts.length, 0);
+    assert.equal(fetchCalls.length, 1);
+    const total = db.counter.calls + fetchCalls.length;
+    assert.ok(total <= 50, `${total} outgoing calls`);
+    assert.ok(db.rpcCalls.some((c) => c.fn === "nexora_settle"));
+
+    // Every stage is still recorded, in order, for this org, agent and execution.
+    const events = db.tables.execution_events;
+    const stages = events.map((e) => `${e.stage}:${e.status}`);
+    assert.equal(stages.at(0), "identity:passed");
+    assert.ok(stages.indexOf("execution:running") < stages.indexOf("execution:completed"));
+    assert.equal(stages.at(-1), "audit:completed");
+    assert.equal(events.length, 11);
+    for (const e of events) {
+      assert.equal(e.org_id, ORG);
+      assert.equal(e.agent_id, AGENT);
+      assert.equal(e.execution_id, events[0].execution_id);
+    }
+  });
+});
+
+test("a trace outage never stops a governed request", async () => {
+  await withEnv({}, async ({ db }) => {
+    const from = db.from;
+    db.from = function (name) {
+      const builder = from.call(this, name);
+      const insert = builder.insert;
+      builder.insert = (p) => {
+        if (name === "execution_events" && Array.isArray(p)) throw new Error("trace down");
+        return insert(p);
+      };
+      return builder;
+    };
+    const { res } = await postChat();
+    assert.equal(res.status, 200);
+    assert.ok(db.rpcCalls.some((c) => c.fn === "nexora_settle"));
+  });
+});
 
 test("chat.completions: approval policy returns 202 approval_required, no provider call", async () => {
   await withEnv({}, async ({ db, fetchCalls }) => {
