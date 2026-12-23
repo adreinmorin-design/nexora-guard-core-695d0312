@@ -159,8 +159,11 @@ try {
 
   // 3. Governed model request: ALLOW/LOG with usage.
   const key = randomUUID();
+  const sentAt = performance.now();
   const allowed = await post("/api/agent", modelTask("Reply with the single word: ok", key), token);
   const a = summarize(allowed);
+  // Time NEXORA and the network add on top of the model provider (runner to Worker included).
+  a.addedLatencyMs = Math.round(performance.now() - sentAt - Number(a.usage?.latency ?? 0));
   evidence.allowed = a;
   step(
     "governed request completed",

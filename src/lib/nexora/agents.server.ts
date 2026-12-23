@@ -5,7 +5,6 @@ import { executeForOrg, orgCredentialResolver } from "./org-provider-keys.server
 import { agentBearer, hashCredential } from "./agent-credentials";
 import { canonicalVendor, modelKeyVendor } from "./vendors";
 import type { PolicyRecord } from "./policy-engine";
-import { requireOrgEntitlement } from "./entitlements.server";
 import { requireAiExecutionAllowed } from "./ai-controls.server";
 import { createExecutionTracer } from "./execution-trace.server";
 import {
@@ -65,7 +64,8 @@ export async function activeAgent(orgId: string, agentId: string) {
 }
 
 export async function requireCapability(orgId: string, agentId: string, capability: string) {
-  const rows = await checked(
+  const ownerRoles = ["model:invoke", "findings:resolve", "audit:export"].includes(capability);
+  const granted = checked(
     db
       .from("agent_capabilities")
       .select("id")
@@ -74,9 +74,12 @@ export async function requireCapability(orgId: string, agentId: string, capabili
       .eq("capability", capability)
       .limit(1),
   );
+  const [rows, agent] = await Promise.all([
+    granted,
+    ownerRoles ? activeAgent(orgId, agentId) : null,
+  ]);
   if (!rows.length) throw new Error("Agent lacks the required capability.");
-  if (["model:invoke", "findings:resolve", "audit:export"].includes(capability)) {
-    const agent = await activeAgent(orgId, agentId);
+  if (agent) {
     const roles = await checked(
       db.from("org_members").select("role").eq("org_id", orgId).eq("user_id", agent.owner_id),
     );
@@ -378,8 +381,9 @@ export async function runAgentOperation(
   agentId: string,
   input: import("./agent-input").AgentTaskInput,
 ) {
-  // executeAgentModel makes this same check first; repeating it wastes the call budget.
-  if (input.kind !== "model") await activeAgent(orgId, agentId);
+  // executeAgentModel and executeTool make this same check first; repeating it wastes the
+  // call budget.
+  if (input.kind !== "model" && input.kind !== "tool") await activeAgent(orgId, agentId);
   await requireAiExecutionAllowed(orgId, "agent");
   if (input.kind === "model")
     return executeAgentModel(orgId, agentId, input, undefined, {
@@ -387,7 +391,6 @@ export async function runAgentOperation(
       ...(input.objective ? { objective: input.objective } : {}),
     });
   if (input.kind === "tool") {
-    await requireOrgEntitlement(orgId, "mcp_controls");
     return (await import("./mcp.server")).executeTool(orgId, agentId, {
       toolId: input.toolId,
       arguments: input.arguments,
