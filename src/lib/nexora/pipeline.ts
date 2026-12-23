@@ -86,18 +86,31 @@ export type Principal = {
   ownerId?: string;
 };
 
+export type FinalRecord = {
+  request: Record<string, unknown>;
+  findings: Array<Record<string, unknown>>;
+  approval: Record<string, unknown> | null;
+  audit: Record<string, unknown>;
+  /** What happens to the budget hold; null leaves it (none taken, or ambiguous spend). */
+  settlement: "settle" | "release" | null;
+};
+
 export type GatewayStore = {
   getModel(orgId: string, modelKey: string): Promise<ModelRow | null>;
   monthlySpend(orgId: string): Promise<number>;
   listPolicies(orgId: string): Promise<PolicyRecord[]>;
   listBudgets(orgId: string): Promise<BudgetRow[]>;
   findRequestByIdempotencyKey(orgId: string, key: string): Promise<{ id: string } | null>;
-  insertRequest(row: Record<string, unknown>): Promise<{ id: string } | null>;
-  insertFindings(rows: Array<Record<string, unknown>>): Promise<void>;
-  insertApproval(row: Record<string, unknown>): Promise<{ id: string } | null>;
+  /**
+   * Writes the request, findings, approval, audit event and settlement in one
+   * transaction: all of them or none.
+   */
+  finalize(
+    orgId: string,
+    record: FinalRecord,
+  ): Promise<{ requestId: string; approvalId: string | null }>;
   insertAudit(row: Record<string, unknown>): Promise<void>;
   reserve(orgId: string, key: string, cost: number): Promise<{ admitted: boolean; reason: string }>;
-  settle(orgId: string, key: string): Promise<void>;
   /**
    * Releases a reservation at zero cost. Only called when the provider was
    * provably never contacted (adapter refused before fetch, or dispatch
@@ -211,23 +224,32 @@ export async function runGovernedRequest(params: {
       ? { user_id: null, agent_id: principal.id }
       : { user_id: principal.id, agent_id: null };
 
-  const persist = async (values: Record<string, unknown>) =>
-    store.insertRequest({
-      org_id: principal.orgId,
-      actor_type: principal.kind,
-      source: principal.source,
-      idempotency_key: idempotencyKey,
-      ...actorColumns,
-      ...values,
-    });
+  const auditRow = (values: Record<string, unknown>) => ({
+    org_id: principal.orgId,
+    actor_id: principal.kind === "user" ? principal.id : null,
+    actor_type: principal.kind,
+    source: principal.source,
+    ...values,
+  });
 
-  const audit = async (values: Record<string, unknown>) =>
-    store.insertAudit({
-      org_id: principal.orgId,
-      actor_id: principal.kind === "user" ? principal.id : null,
-      actor_type: principal.kind,
-      source: principal.source,
-      ...values,
+  const finalize = (
+    request: Record<string, unknown>,
+    audit: Record<string, unknown>,
+    rest: Partial<Pick<FinalRecord, "findings" | "approval" | "settlement">> = {},
+  ) =>
+    store.finalize(principal.orgId, {
+      request: {
+        actor_type: principal.kind,
+        source: principal.source,
+        idempotency_key: idempotencyKey,
+        ...actorColumns,
+        ...request,
+      },
+      audit: auditRow(audit),
+      findings: [],
+      approval: null,
+      settlement: null,
+      ...rest,
     });
 
   // Independent reads run together; each check below still happens in order, and any failed
@@ -271,24 +293,25 @@ export async function runGovernedRequest(params: {
     risk: "high" | "medium" = "medium",
     deniedBy?: "budget",
   ) => {
-    const req = await persist({
-      model: modelKey,
-      provider: null,
-      decision: "BLOCK",
-      reason,
-      prompt_preview: maskPreview(prompt, detections, 200),
-      latency_ms: Date.now() - startedAt,
-      status: "blocked",
-    });
-    await audit({
-      action: "gateway.request",
-      resource: "model",
-      resource_id: modelKey,
-      decision: "BLOCK",
-      request_id: req?.id ?? null,
-      risk,
-      result: "blocked",
-    });
+    const { requestId } = await finalize(
+      {
+        model: modelKey,
+        provider: null,
+        decision: "BLOCK",
+        reason,
+        prompt_preview: maskPreview(prompt, detections, 200),
+        latency_ms: Date.now() - startedAt,
+        status: "blocked",
+      },
+      {
+        action: "gateway.request",
+        resource: "model",
+        resource_id: modelKey,
+        decision: "BLOCK",
+        risk,
+        result: "blocked",
+      },
+    );
     return {
       decision: "BLOCK" as GovAction,
       reason,
@@ -298,7 +321,7 @@ export async function runGovernedRequest(params: {
       output: null,
       status: "blocked",
       approvalId: null,
-      requestId: req?.id ?? null,
+      requestId,
       usage: emptyUsage(),
       ...(deniedBy ? { deniedBy } : {}),
     };
@@ -593,7 +616,6 @@ export async function runGovernedRequest(params: {
   let providerResponseId: string | null = null;
   let redactedFlag = false;
   let status = "completed";
-  let approvalId: string | null = null;
   let responseDetections: Detection[] = [];
   let reserved = false;
   // "none": the executor never ran; "refused": the adapter refused before any
@@ -605,14 +627,16 @@ export async function runGovernedRequest(params: {
     reserved = true;
     // An audit outage must prevent dispatch, not just hide it after the fact.
     try {
-      await audit({
-        action: "gateway.dispatch",
-        resource: "model",
-        resource_id: modelKey,
-        decision: finalAction,
-        result: "reserved",
-        metadata: { idempotencyKey },
-      });
+      await store.insertAudit(
+        auditRow({
+          action: "gateway.dispatch",
+          resource: "model",
+          resource_id: modelKey,
+          decision: finalAction,
+          result: "reserved",
+          metadata: { idempotencyKey },
+        }),
+      );
     } catch (error) {
       // Nothing was dispatched: do not leave the hold behind.
       await store.release(principal.orgId, idempotencyKey).catch(() => {});
@@ -815,114 +839,109 @@ export async function runGovernedRequest(params: {
     });
   }
 
-  // 8. Persist request, findings, approval and the append-only audit event.
-  const requestRow = await persist({
-    model: modelKey,
-    provider: model.provider_vendor,
-    decision: finalAction,
-    reason: finalReason,
-    policy_id: decision.policyId,
-    policy_version: decision.policyVersion,
-    matched_rules: decision.matchedRules,
-    redacted: redactedFlag,
-    prompt_preview: maskPreview(prompt, detections, 300),
-    response_preview: output ? output.slice(0, 300) : null,
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    cost_usd: Number(costUsd.toFixed(6)),
-    latency_ms: latency || Date.now() - startedAt,
-    status,
-    provider_request_id: providerRequestId,
-    provider_response_id: providerResponseId,
-  });
-
-  if (findingsToWrite.length > 0) {
-    await store.insertFindings(
-      findingsToWrite.map((f) => ({
-        ...f,
-        org_id: principal.orgId,
-        request_id: requestRow?.id ?? null,
-      })),
-    );
-  }
-
-  if (finalAction === "REQUIRE_APPROVAL" && (principal.kind === "user" || principal.ownerId)) {
-    const approval = await store.insertApproval({
-      org_id: principal.orgId,
-      request_id: requestRow?.id ?? null,
-      requester_id: principal.kind === "agent" ? principal.ownerId : principal.id,
-      action: "gateway.execute",
-      target: modelKey,
-      risk: detections.some((d) => d.severity === "critical") ? "critical" : "high",
-      reason: finalReason,
-      policy_id: decision.policyId,
-      policy_version: decision.policyVersion,
-      policy_revalidated_at: new Date().toISOString(),
-      idempotency_key: idempotencyKey,
-      ...(params.governedContext
-        ? {
-            intent_id: params.governedContext.intentId,
-            original_execution_id: params.governedContext.executionId,
-            approval_scope: {
-              operation: "model.invoke",
-              provider: model.provider_vendor,
-              model: modelKey,
-              data_classification: model.classification,
-            },
-            single_use: true,
-          }
-        : {}),
-      // Sanitized payload only — never the raw prompt.
-      payload: {
-        promptPreview: maskPreview(prompt, detections, 200),
-        prompt: redactedPrompt,
-        modelKey,
-        policies,
-        ...(principal.kind === "agent" ? { agentId: principal.id } : {}),
-      },
-    });
-    approvalId = approval?.id ?? null;
-  }
+  // 8. Persist request, findings, approval, audit event and settlement together.
+  const approval =
+    finalAction === "REQUIRE_APPROVAL" && (principal.kind === "user" || principal.ownerId)
+      ? {
+          requester_id: principal.kind === "agent" ? principal.ownerId : principal.id,
+          action: "gateway.execute",
+          target: modelKey,
+          risk: detections.some((d) => d.severity === "critical") ? "critical" : "high",
+          reason: finalReason,
+          policy_id: decision.policyId,
+          policy_version: decision.policyVersion,
+          policy_revalidated_at: new Date().toISOString(),
+          idempotency_key: idempotencyKey,
+          ...(params.governedContext
+            ? {
+                intent_id: params.governedContext.intentId,
+                original_execution_id: params.governedContext.executionId,
+                approval_scope: {
+                  operation: "model.invoke",
+                  provider: model.provider_vendor,
+                  model: modelKey,
+                  data_classification: model.classification,
+                },
+                single_use: true,
+              }
+            : {}),
+          // Sanitized payload only — never the raw prompt.
+          payload: {
+            promptPreview: maskPreview(prompt, detections, 200),
+            prompt: redactedPrompt,
+            modelKey,
+            policies,
+            ...(principal.kind === "agent" ? { agentId: principal.id } : {}),
+          },
+        }
+      : null;
 
   await trace({
     stage: "audit",
     status: "running",
     summary: "Writing governed request and immutable audit evidence.",
-    requestId: requestRow?.id ?? null,
   });
-  await audit({
-    action: "gateway.request",
-    resource: "model",
-    resource_id: modelKey,
-    decision: finalAction,
-    policy_id: decision.policyId,
-    policy_version: decision.policyVersion,
-    request_id: requestRow?.id ?? null,
-    risk: finalAction === "BLOCK" ? "high" : finalAction === "REQUIRE_APPROVAL" ? "medium" : "info",
-    result: status,
-    metadata: {
-      detections: detections.length,
-      cost: costUsd,
-      principal: principal.kind,
-      providerRequestId,
-      providerResponseId,
+  const { requestId, approvalId } = await finalize(
+    {
+      model: modelKey,
+      provider: model.provider_vendor,
+      decision: finalAction,
+      reason: finalReason,
+      policy_id: decision.policyId,
+      policy_version: decision.policyVersion,
+      matched_rules: decision.matchedRules,
+      redacted: redactedFlag,
+      prompt_preview: maskPreview(prompt, detections, 300),
+      response_preview: output ? output.slice(0, 300) : null,
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      cost_usd: Number(costUsd.toFixed(6)),
+      latency_ms: latency || Date.now() - startedAt,
+      status,
+      provider_request_id: providerRequestId,
+      provider_response_id: providerResponseId,
     },
-  });
+    {
+      action: "gateway.request",
+      resource: "model",
+      resource_id: modelKey,
+      decision: finalAction,
+      policy_id: decision.policyId,
+      policy_version: decision.policyVersion,
+      risk:
+        finalAction === "BLOCK" ? "high" : finalAction === "REQUIRE_APPROVAL" ? "medium" : "info",
+      result: status,
+      metadata: {
+        detections: detections.length,
+        cost: costUsd,
+        principal: principal.kind,
+        providerRequestId,
+        providerResponseId,
+      },
+    },
+    {
+      findings: findingsToWrite,
+      approval,
+      // Unknown provider failures retain the reservation: the upstream may have
+      // billed the call. Never automatically release ambiguous spend. A failure
+      // that provably happened before any provider request releases it at zero.
+      settlement: !reserved
+        ? null
+        : status !== "provider_error"
+          ? "settle"
+          : dispatch.state !== "attempted"
+            ? "release"
+            : null,
+    },
+  );
 
   await trace({
     stage: "audit",
     status: "completed",
     summary: "Governed request, findings and audit evidence persisted.",
-    requestId: requestRow?.id ?? null,
+    requestId,
     detail: { decision: finalAction, status },
   });
-
-  // Unknown provider failures retain the reservation: the upstream may have
-  // billed the call. Never automatically release ambiguous spend. A failure
-  // that provably happened before any provider request releases it at zero.
-  if (reserved && status !== "provider_error") await store.settle(principal.orgId, idempotencyKey);
-  else if (reserved && dispatch.state !== "attempted")
-    await store.release(principal.orgId, idempotencyKey);
 
   return {
     decision: finalAction,
@@ -941,7 +960,7 @@ export async function runGovernedRequest(params: {
     output,
     status,
     approvalId,
-    requestId: requestRow?.id ?? null,
+    requestId,
     providerRequestId,
     providerResponseId,
     usage: { inputTokens, outputTokens, costUsd, latency },

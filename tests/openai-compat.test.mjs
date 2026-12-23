@@ -133,7 +133,16 @@ function fakeDb(tables) {
       if (fn === "nexora_monthly_spend") return { data: 0, error: null };
       if (fn === "nexora_reserve")
         return { data: { admitted: true, reason: "Reserved" }, error: null };
-      if (fn === "nexora_settle") return { data: null, error: null };
+      if (fn === "nexora_finalize_request") {
+        const id = crypto.randomUUID();
+        (tables.requests ??= []).push({ id, org_id: args.p_org, ...args.p_request });
+        (tables.audit_events ??= []).push({ ...args.p_audit, request_id: id });
+        if (args.p_findings.length) (tables.security_findings ??= []).push(...args.p_findings);
+        const approvalId = args.p_approval ? crypto.randomUUID() : null;
+        if (approvalId)
+          (tables.approvals ??= []).push({ id: approvalId, request_id: id, ...args.p_approval });
+        return { data: { request_id: id, approval_id: approvalId } };
+      }
       if (fn === "nexora_agent_usage") return { data: [], error: null };
       return { data: null, error: { message: "unexpected rpc " + fn } };
     },
@@ -528,9 +537,10 @@ test("chat.completions: allowed request makes exactly one provider call with Ope
     assert.equal(request.output_tokens, 7);
     assert.equal(request.provider_response_id, "resp-test-1");
     const reserve = db.rpcCalls.find((c) => c.fn === "nexora_reserve");
-    const settle = db.rpcCalls.find((c) => c.fn === "nexora_settle");
+    const final = db.rpcCalls.find((c) => c.fn === "nexora_finalize_request");
     assert.equal(reserve.args.p_key, key);
-    assert.equal(settle.args.p_key, key);
+    assert.equal(final.args.p_settlement, "settle");
+    assert.equal(final.args.p_request.idempotency_key, key);
     assert.deepEqual(
       db.tables.audit_events.map((a) => [a.action, a.result]),
       [
@@ -670,8 +680,8 @@ test("agent model call stays inside the 50-call Workers limit under audit conten
     assert.equal(db.headConflicts.length, 0);
     assert.equal(fetchCalls.length, 1);
     const total = db.counter.calls + fetchCalls.length;
-    assert.ok(total <= 50, `${total} outgoing calls`);
-    assert.ok(db.rpcCalls.some((c) => c.fn === "nexora_settle"));
+    assert.ok(total <= 45, `${total} outgoing calls`);
+    assert.ok(db.rpcCalls.some((c) => c.args.p_settlement === "settle"));
 
     // Every stage is still recorded, in order, for this org, agent and execution.
     const events = db.tables.execution_events;
@@ -686,6 +696,31 @@ test("agent model call stays inside the 50-call Workers limit under audit conten
       assert.equal(e.execution_id, events[0].execution_id);
     }
   });
+});
+
+test("a request links its own audit events without re-reading the head; a stale head is re-read", async () => {
+  for (const [conflicts, reads] of [
+    [[], 1],
+    // The second append's known head was overtaken by another request.
+    [[false, true, false, false], 2],
+  ])
+    await withEnv({}, async ({ db, fetchCalls }) => {
+      db.headConflicts = [...conflicts];
+      let headReads = 0;
+      interceptReads(db, async (name, run) => {
+        if (name === "governance_audit_heads") headReads++;
+        return run();
+      });
+      const { res } = await postChat();
+      assert.equal(res.status, 200);
+      assert.equal(fetchCalls.length, 1);
+      assert.equal(headReads, reads);
+      const events = db.tables.governance_events;
+      assert.equal(events.length, 3);
+      if (!conflicts.length)
+        for (const i of [1, 2])
+          assert.equal(events[i].p_expected_previous_hash, events[i - 1].p_event_hash);
+    });
 });
 
 // Wraps every table read so a test can observe or fail it.
@@ -768,7 +803,7 @@ test("a trace outage never stops a governed request", async () => {
     };
     const { res } = await postChat();
     assert.equal(res.status, 200);
-    assert.ok(db.rpcCalls.some((c) => c.fn === "nexora_settle"));
+    assert.ok(db.rpcCalls.some((c) => c.args.p_settlement === "settle"));
   });
 });
 
@@ -834,7 +869,7 @@ test("chat.completions: provider failure returns 502 with a safe message, reserv
     assert.equal(fetchCalls.length, 1, "no automatic retry");
     assert.equal(db.tables.requests[0].status, "provider_error");
     assert.equal(
-      db.rpcCalls.some((c) => c.fn === "nexora_settle"),
+      db.rpcCalls.some((c) => c.args.p_settlement === "settle"),
       false,
     );
   });

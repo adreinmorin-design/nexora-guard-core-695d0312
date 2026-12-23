@@ -90,6 +90,9 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Changed
 
+- **A request's final record is all or nothing.** The request, its findings, any approval, the audit
+  event and the budget settlement are now saved in one database transaction, so an answered request
+  can no longer be left half-recorded.
 - **Less waiting on every governed request.** NEXORA now reads its policy inputs together and runs
   next to its database, instead of making one distant round trip after another.
 - **Tidier repository.** A Repository Cleanup workflow removes merged branches and archives stale
