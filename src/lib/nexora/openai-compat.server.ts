@@ -17,18 +17,58 @@ import {
   runAgentOperation,
 } from "./agents.server";
 import type { GatewayOutcome } from "./pipeline";
+import { toolAnswer, toolChat, type ToolAnswer } from "./tool-chat";
+import { canonicalJson } from "./tool-policy";
+import { modelKeyVendor } from "./vendors";
 
 const MAX_PROMPT_CHARS = 20000;
 
 const textPart = z.object({ type: z.literal("text"), text: z.string().max(MAX_PROMPT_CHARS) });
 
-const message = z.object({
-  role: z.enum(["system", "developer", "user", "assistant"]),
-  content: z.union([z.string().max(MAX_PROMPT_CHARS), z.array(textPart).min(1).max(64)]),
-  name: z.string().max(64).optional(),
+const message = z
+  .object({
+    role: z.enum(["system", "developer", "user", "assistant", "tool"]),
+    content: z
+      .union([z.string().max(MAX_PROMPT_CHARS), z.array(textPart).min(1).max(64)])
+      .nullable()
+      .optional(),
+    name: z.string().max(64).optional(),
+    tool_calls: z
+      .array(
+        z.object({
+          id: z.string(),
+          type: z.literal("function"),
+          function: z.object({ name: z.string(), arguments: z.string() }),
+        }),
+      )
+      .min(1)
+      .max(64)
+      .optional(),
+    tool_call_id: z.string().optional(),
+  })
+  .superRefine((m, ctx) => {
+    const wrong = (field: string) =>
+      ctx.addIssue({ code: "custom", path: [field], message: "Invalid for this role." });
+    if (m.tool_calls && m.role !== "assistant") wrong("tool_calls");
+    if ((m.tool_call_id !== undefined) !== (m.role === "tool")) wrong("tool_call_id");
+    if (m.content == null && !m.tool_calls) wrong("content");
+  });
+
+const functionTool = z.object({
+  type: z.literal("function"),
+  function: z.object({
+    name: z.string(),
+    description: z.string().optional(),
+    parameters: z.record(z.string(), z.unknown()).optional(),
+    strict: z.boolean().nullable().optional(),
+  }),
 });
 
-const UNSUPPORTED_FIELDS = ["tools", "tool_choice", "functions", "function_call"] as const;
+/** Vendors whose adapters carry structured tool conversations. */
+const TOOL_VENDORS = ["openai", "anthropic", "google", "gemini"];
+
+// The older function-calling fields; `tools` replaced them.
+const UNSUPPORTED_FIELDS = ["functions", "function_call"] as const;
 // Output-shaping options NEXORA cannot honour are rejected rather than silently ignored.
 const UNSUPPORTED_OUTPUT_FIELDS = ["response_format", "logprobs", "top_logprobs"] as const;
 
@@ -36,6 +76,13 @@ export const chatCompletionBody = z
   .object({
     model: z.string().min(1).max(200),
     messages: z.array(message).min(1).max(256),
+    tools: z.array(functionTool).min(1).max(128).optional(),
+    tool_choice: z
+      .union([
+        z.enum(["auto", "none", "required"]),
+        z.object({ type: z.literal("function"), function: z.object({ name: z.string() }) }),
+      ])
+      .optional(),
     max_tokens: z.number().int().positive().optional(),
     max_completion_tokens: z.number().int().positive().optional(),
     temperature: z.number().min(0).max(2).nullable().optional(),
@@ -49,6 +96,7 @@ export const chatCompletionBody = z
 export type ChatMessage = z.infer<typeof message>;
 
 function messageText(content: ChatMessage["content"]): string {
+  if (content == null) return "";
   return typeof content === "string" ? content : content.map((part) => part.text).join("\n");
 }
 
@@ -65,6 +113,45 @@ export function flattenMessages(messages: ChatMessage[]): string {
     .join("\n\n");
 }
 
+type ChatBody = z.infer<typeof chatCompletionBody>;
+
+/** True when the request needs a structured conversation instead of flattened text. */
+const usesTools = (body: ChatBody) =>
+  body.tools !== undefined ||
+  body.tool_choice !== undefined ||
+  body.messages.some((m) => m.role === "tool" || m.tool_calls);
+
+/**
+ * The conversation as one canonical JSON string: everything that will be forwarded, and
+ * nothing else, is what the pipeline inspects. Throws when it is not a valid conversation.
+ */
+export function toolConversation(body: ChatBody): string {
+  const choice = body.tool_choice ?? "auto";
+  return canonicalJson(
+    toolChat.parse({
+      messages: body.messages.map((m) => {
+        const content = (m.name ? `[name=${m.name}]\n` : "") + messageText(m.content);
+        if (m.role === "tool") return { role: m.role, tool_call_id: m.tool_call_id, content };
+        if (m.role !== "assistant")
+          return { role: m.role === "developer" ? "system" : m.role, content };
+        const tool_calls = (m.tool_calls ?? []).map((c) => ({
+          id: c.id,
+          name: c.function.name,
+          arguments: JSON.parse(c.function.arguments || "{}"),
+        }));
+        return { role: m.role, content, tool_calls };
+      }),
+      tools: (body.tools ?? []).map(({ function: f }) => ({
+        name: f.name,
+        description: f.description ?? "",
+        parameters: f.parameters ?? { type: "object", properties: {} },
+        strict: f.strict === true,
+      })),
+      tool_choice: typeof choice === "string" ? choice : { name: choice.function.name },
+    }),
+  );
+}
+
 type ErrorBody = { message: string; type: string; code: string | null };
 
 function json(body: unknown, status: number, extra: Record<string, string> = {}) {
@@ -72,6 +159,14 @@ function json(body: unknown, status: number, extra: Record<string, string> = {})
     status,
     headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...extra },
   });
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Server-sent events in OpenAI's chunk format. The whole governed answer is already known. */
@@ -131,12 +226,37 @@ export function mapOutcome(
   outcome: GatewayOutcome & { intentId?: string; executionId?: string },
   model: string,
   stream?: { includeUsage: boolean },
+  structured = false,
 ): Response {
   const nexora = nexoraFields(outcome);
   const headers: Record<string, string> = { "x-nexora-decision": outcome.decision };
   if (outcome.requestId) headers["x-nexora-request-id"] = outcome.requestId;
 
   if (outcome.status === "completed" && outcome.output !== null) {
+    let answer: ToolAnswer = { content: outcome.output, tool_calls: [] };
+    if (structured) {
+      const parsed = toolAnswer.safeParse(safeJson(outcome.output));
+      // Redaction rewrote the answer's structure: withhold it rather than guess.
+      if (!parsed.success)
+        return error(
+          403,
+          {
+            message: "Response withheld: redaction left an unusable tool call.",
+            type: "policy_violation",
+            code: "BLOCK",
+          },
+          { nexora },
+          headers,
+        );
+      answer = parsed.data;
+    }
+    const toolCalls = answer.tool_calls.map((c) => ({
+      id: c.id,
+      type: "function",
+      function: { name: c.name, arguments: JSON.stringify(c.arguments) },
+    }));
+    const text = toolCalls.length && !answer.content ? null : answer.content;
+    const finish = toolCalls.length ? "tool_calls" : "stop";
     const prompt = outcome.usage.inputTokens;
     const completion = outcome.usage.outputTokens;
     const usage = {
@@ -151,11 +271,17 @@ export function mapOutcome(
     };
     if (stream) {
       const chunk = { ...base, object: "chat.completion.chunk" };
-      const delta = { role: "assistant", content: outcome.output };
+      const delta = {
+        role: "assistant",
+        content: text,
+        ...(toolCalls.length
+          ? { tool_calls: toolCalls.map((call, index) => ({ index, ...call })) }
+          : {}),
+      };
       return sse(
         [
           { ...chunk, choices: [{ index: 0, delta, finish_reason: null }], nexora },
-          { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: finish }] },
           ...(stream.includeUsage ? [{ ...chunk, choices: [], usage }] : []),
         ],
         200,
@@ -169,8 +295,12 @@ export function mapOutcome(
         choices: [
           {
             index: 0,
-            message: { role: "assistant", content: outcome.output },
-            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: text,
+              ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+            },
+            finish_reason: finish,
           },
         ],
         usage,
@@ -264,12 +394,25 @@ export async function handleChatCompletions(request: Request): Promise<Response>
   const body = parsed.data;
   for (const field of UNSUPPORTED_FIELDS)
     if ((body as Record<string, unknown>)[field] !== undefined)
-      return invalid("Tool and function calling are not supported.", "tools_unsupported");
+      return invalid(`${field} is not supported; use tools.`, "tools_unsupported");
   for (const field of UNSUPPORTED_OUTPUT_FIELDS)
     if ((body as Record<string, unknown>)[field] != null)
       return invalid(`${field} is not supported yet.`, "unsupported_parameter");
 
-  const prompt = flattenMessages(body.messages);
+  const structured = usesTools(body);
+  if (structured && !TOOL_VENDORS.includes(modelKeyVendor(body.model)))
+    return invalid("Tool calling is not supported for this provider.", "tools_unsupported");
+  if ((body as Record<string, unknown>)["parallel_tool_calls"] === false)
+    return invalid("parallel_tool_calls: false is not supported yet.", "unsupported_parameter");
+  let prompt: string;
+  try {
+    prompt = structured ? toolConversation(body) : flattenMessages(body.messages);
+  } catch {
+    return invalid(
+      "Invalid tool conversation: check function names, call ids and that arguments are a JSON object.",
+      "invalid_tools",
+    );
+  }
   if (prompt.length > MAX_PROMPT_CHARS)
     return invalid("Messages exceed the 20,000 character prompt limit.", "context_length_exceeded");
 
@@ -279,6 +422,15 @@ export async function handleChatCompletions(request: Request): Promise<Response>
     kind: "model",
     modelKey: body.model,
     prompt,
+    // Tool definitions are shared by every request of an app; only what people wrote says
+    // what this one is for.
+    ...(structured
+      ? {
+          objective:
+            flattenMessages(body.messages.filter((m) => m.role === "user")).slice(0, 4000) ||
+            "Tool conversation",
+        }
+      : {}),
     idempotencyKey,
   });
   if (!task.success)
@@ -297,7 +449,7 @@ export async function handleChatCompletions(request: Request): Promise<Response>
 
   let outcome;
   try {
-    outcome = await runAgentOperation(agent.org_id, agent.id, task.data);
+    outcome = await runAgentOperation(agent.org_id, agent.id, task.data, { structured });
   } catch (caught) {
     const denial = caught instanceof GovernedDenialError ? caught.correlation : null;
     return error(
@@ -330,6 +482,7 @@ export async function handleChatCompletions(request: Request): Promise<Response>
     outcome as GatewayOutcome,
     body.model,
     body.stream ? { includeUsage: body.stream_options?.include_usage === true } : undefined,
+    structured,
   );
 }
 

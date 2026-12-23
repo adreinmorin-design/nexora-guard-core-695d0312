@@ -234,6 +234,63 @@ try {
     streamBlocked.status === 403 && streamBlocked.code === "BLOCK",
   );
 
+  // Tool calling: the model asks for a function, this script answers it.
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "get_weather",
+        description: "Current weather for a city",
+        parameters: {
+          type: "object",
+          properties: { city: { type: "string" } },
+          required: ["city"],
+        },
+      },
+    },
+  ];
+  const question = { role: "user", content: "What is the weather in Paris?" };
+  const asked = await client.chat.completions.create({
+    model,
+    messages: [question],
+    tools,
+    tool_choice: "required",
+  });
+  const toolRequest = asked.choices?.[0]?.message;
+  const call = toolRequest?.tool_calls?.[0];
+  const t = {
+    requestId: asked.nexora?.request_id ?? null,
+    finish: asked.choices?.[0]?.finish_reason ?? null,
+    function: call?.function?.name ?? null,
+  };
+  evidence.toolRequest = t;
+  step(
+    "tool call returned to the app",
+    t,
+    t.finish === "tool_calls" && t.function === "get_weather" && Boolean(t.requestId),
+  );
+  const answerTool = (content) =>
+    client.chat.completions.create({
+      model,
+      messages: [question, toolRequest, { role: "tool", tool_call_id: call.id, content }],
+      tools,
+    });
+  const answered = await answerTool("Sunny, 21 degrees");
+  const r = {
+    requestId: answered.nexora?.request_id ?? null,
+    finish: answered.choices?.[0]?.finish_reason ?? null,
+    hasContent: Boolean(answered.choices?.[0]?.message?.content),
+  };
+  evidence.toolResult = r;
+  step("tool result answered", r, r.finish === "stop" && r.hasContent);
+  const toolBlocked = await refused(() => answerTool("Paid with card 4111 1111 1111 1111"));
+  evidence.toolBlocked = toolBlocked;
+  step(
+    "card number in a tool result blocked (403)",
+    toolBlocked,
+    toolBlocked.status === 403 && toolBlocked.code === "BLOCK",
+  );
+
   const replay = await refused(() => ask("Reply with the single word: ok", key));
   step("idempotency replay refused", replay, replay.status === 403);
 

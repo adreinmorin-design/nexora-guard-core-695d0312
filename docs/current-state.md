@@ -485,7 +485,7 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
 
 - Baseline measured live: NEXORA added 3.1 s at the median to a governed model request (provider
   itself 0.7 s). IMPLEMENTED: independent reads run together and the Worker is placed next to the
-  database. Live after deployment: 1.5 s (2 requests); the 0.5 s target is not met. Details: `added_request_latency` in `docs/verification-ledger.yaml`.
+  database. Live after three deployments: 1.0 s at the median (5 requests); the 0.5 s target is not met. Details: `added_request_latency` in `docs/verification-ledger.yaml`.
 
 ## 2026-12-23 — One final record per request
 
@@ -495,6 +495,12 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
 
 ## 2026-12-23 — Streaming requests
 
-- IMPLEMENTED: `stream: true` works on `/v1/chat/completions`; the inspected answer is sent as
-  chunks, so first words do not arrive sooner. NOT_VERIFIED live. Details: `openai_streaming` in
+- `stream: true` works on `/v1/chat/completions`; the inspected answer is sent as
+  chunks, so first words do not arrive sooner. RUNTIME_VERIFIED for allowed and blocked requests. Details: `openai_streaming` in
   `docs/verification-ledger.yaml`.
+
+## 2026-12-23 — Tool calling
+
+- IMPLEMENTED: apps can use OpenAI-style tools through `/v1/chat/completions` with OpenAI,
+  Anthropic and Google models. NEXORA inspects definitions, arguments and results and never runs
+  the function. NOT_VERIFIED live. Details: `openai_tool_calling` in `docs/verification-ledger.yaml`.
