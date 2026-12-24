@@ -781,6 +781,39 @@ test("DENY: a registered value in a blocked prompt is not stored anywhere", asyn
   });
 });
 
+test("DENY: registering a value keeps quarantine lineage with older summaries", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    const salt = "ab".repeat(32);
+    db.tables.org_fingerprint_salts = [{ org_id: ORG, salt }];
+    db.tables.sensitive_value_fingerprints = [
+      { org_id: ORG, fingerprint: await fingerprintValue(salt, "Project Nightingale 7731") },
+    ];
+    db.tables.intents = [
+      {
+        id: "intent-quarantined",
+        org_id: ORG,
+        status: "quarantined",
+        objective_fingerprint: "older",
+        objective_summary: "now summarise project nightingale 7731",
+        created_at: new Date().toISOString(),
+      },
+    ];
+    const { res } = await postChat({
+      body: chatBody([{ role: "user", content: "Summarise Project Nightingale 7731 now" }]),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(
+      db.rpcCalls.some((c) => c.fn === "nexora_reserve"),
+      false,
+    );
+    assert.deepEqual(
+      db.tables.intents.filter((i) => i.status !== "quarantined"),
+      [],
+    );
+  });
+});
+
 // --- Tool calling: NEXORA inspects everything and never runs the function itself. ---
 const WEATHER = {
   type: "function",

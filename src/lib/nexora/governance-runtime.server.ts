@@ -129,7 +129,12 @@ export async function resolveIntent(input: {
   let bestEvidence: Record<string, unknown> = {};
   for (const candidate of recent ?? []) {
     if (typeof candidate.objective_summary !== "string") continue;
-    const lexical = lexicalSimilarity(summary, candidate.objective_summary);
+    // Summaries stored before a value was registered still contain it: compare both forms, so
+    // registering a value never detaches a request from its quarantined ancestor.
+    const lexical = Math.max(
+      lexicalSimilarity(normalized, candidate.objective_summary),
+      lexicalSimilarity(summary, candidate.objective_summary),
+    );
     const candidateContext = (candidate.lineage_context ?? {}) as Record<string, unknown>;
     const sameActor = Boolean(input.actorId && candidate.created_by_actor_id === input.actorId);
     const sameApplication = Boolean(

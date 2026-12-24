@@ -886,7 +886,7 @@ verification_session_2026_11_25:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
     scope: "resolveIntent removes the organization's registered sensitive values from intents.objective_summary before storing it. Previously only pattern findings were removed, so a registered value in a prompt was stored there in plain text, even when the request was blocked. No live data was affected: 0 registered values existed on 2026-12-23 (SQL count)."
-    evidence: "tests/openai-compat.test.mjs 'a registered value in a blocked prompt is not stored anywhere' (403, 0 provider calls, 0 reservations, value absent from every table); it fails without the change. The registry is read alongside an existing lookup, so no extra round. An unreadable registry stops the request."
+    evidence: "tests/openai-compat.test.mjs 'a registered value in a blocked prompt is not stored anywhere' (403, 0 provider calls, 0 reservations, value absent from every table); it fails without the change. 'registering a value keeps quarantine lineage' fails if only the redacted form is compared. The registry is read alongside an existing lookup; only organizations with registered values pay one more read, for the salt. An unreadable registry stops the request."
     not_verified: "Live."
   live_mcp_path:
     status: DEPLOYED
