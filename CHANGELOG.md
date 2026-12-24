@@ -13,6 +13,8 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Added
 
+- **Registered sensitive values stay out of stored intent summaries.** They were already detected and
+  blocked, but could be kept in plain text in the summary.
 - **Tool calling.** Apps can use OpenAI-style tools through NEXORA with OpenAI, Anthropic and Google
   models. Function definitions, arguments and results are all inspected; your app still runs the
   function, never NEXORA.

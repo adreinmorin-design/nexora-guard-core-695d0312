@@ -854,6 +854,7 @@ verification_session_2026_11_25:
     live_result_2: "2026-12-23, deploy run 51389993093, same SQL measure: 1289 and 1375 ms added (2 requests, after follow_up)."
     follow_up: "Deployed: a request reuses the audit head its own previous append returned (the database still refuses a stale one), removing two reads; and the final record is one call (atomic_final_record)."
     live_result_3: "2026-12-23, deploy runs 51429027555 and 51430443732 (after follow_up_2), same SQL measure over 5 completed requests: 811, 946, 999, 1030, 1492 ms added, median 999 ms. As seen by the caller: 1270 ms (agent proof 51429334624), with cf-placement remote-IAD, so the Worker does run next to the database in us-east-1."
+    live_result_4: "2026-12-24, deploy run 51471418613, same SQL measure over 5 completed requests: 876, 979, 1052, 1148, 1151 ms added, median 1052 ms. As seen by the caller: 2214 ms for one request, the first after the deploy (agent proof 51471545823, placement local-IAD); cause not established."
     follow_up_2: "Deployed: model, provider, catalogue and key-source reads run together; organization controls and agent capability are read together and judged in order; the owner's membership and roles are one read. Reads and function calls fall from 20 to 16 back-to-back rounds (tests/openai-compat.test.mjs 'keeps its back-to-back database rounds low'), with deny tests for failed provider, capability and membership reads and for a removed or demoted owner. The live agent proof now also reports the cf-placement response header, to show where the Worker ran."
     not_verified: "The under-0.5 s target is not met: the remaining delay is about 16 back-to-back database rounds. Five requests are few for a median."
   atomic_final_record:
@@ -874,11 +875,19 @@ verification_session_2026_11_25:
     live_result: "2026-12-23, deploy run 51430443732 (merge a1e2887), OpenAI/export proof 51437054351 with the real SDK: request 971fa950 streamed (2 chunks, finish stop; one atomic audit event, hold settled); request 05ce7a26 with a card number refused as 403 BLOCK (no provider response, no hold). Agent 51437047019 and MCP 51437050357 proofs passed with it."
     not_verified: "Live: approval-held and withheld responses while streaming (test-only)."
   openai_tool_calling:
-    status: IMPLEMENTED
-    verification_status: NOT_VERIFIED
+    status: DEPLOYED
+    verification_status: RUNTIME_VERIFIED
+    verified_scope: the configured Google model only; non-streaming call, result and blocked result
     scope: "tools, tool_choice, assistant tool_calls and tool messages on /v1/chat/completions for OpenAI, Anthropic and Google models. The conversation passes the one governed pipeline as canonical JSON, inspected and redacted value by value. The function request is returned to the app; NEXORA never runs it."
     evidence: "tests/openai-compat.test.mjs 'tools:' (round trip plain and streamed; card number in a definition, argument or result, and an injection split over lines in a result: 403, 0 reservations, 0 provider calls; REDACT inside the structure; restricted model arguments withheld; approval hold; three vendor mappings; a conversation broken by redaction is refused before any call). Mutations: inspecting the raw JSON as text, or skipping inspection, fails these tests. Manual check 2026-12-23: the real OpenAI JS SDK runTools loop completed against the route with a faked provider."
-    not_verified: "Live tool calls on any provider, including Google's documented thought-signature skip value; scripts/live-openai-export-proof.mjs now has a call, a result and a blocked-result step for the configured model. Live OpenAI and Anthropic mappings need keys for those vendors. Executing an approved tool conversation is not tested end to end."
+    live_result: "2026-12-24, deploy run 51471418613 (merge 94ef9bd), OpenAI/export proof 51471545172 with the real SDK: request 1375b73e returned a get_weather call (finish tool_calls), request b1c69960 answered the tool result, request 9debd42b with a card number in a tool result refused as 403 BLOCK. SQL readback: one audit event each, holds settled for the two completed requests, no hold for the blocked one, and no card number in requests, intents, findings or audit events of that run. Agent 51471545823 and MCP 51471545806 proofs passed with it."
+    not_verified: "Live OpenAI and Anthropic tool calls (no key for those vendors). Streamed tool calls, parallel calls, redaction inside a tool conversation and withheld answers are test-only. Executing an approved tool conversation is not tested end to end."
+  intent_summary_registered_values:
+    status: IMPLEMENTED
+    verification_status: NOT_VERIFIED
+    scope: "resolveIntent removes the organization's registered sensitive values from intents.objective_summary before storing it. Previously only pattern findings were removed, so a registered value in a prompt was stored there in plain text, even when the request was blocked. No live data was affected: 0 registered values existed on 2026-12-23 (SQL count)."
+    evidence: "tests/openai-compat.test.mjs 'a registered value in a blocked prompt is not stored anywhere' (403, 0 provider calls, 0 reservations, value absent from every table); it fails without the change. 'registering a value keeps quarantine lineage' fails if only the redacted form is compared. The registry is read alongside an existing lookup; only organizations with registered values pay one more read, for the salt. An unreadable registry stops the request."
+    not_verified: "Live."
   live_mcp_path:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED

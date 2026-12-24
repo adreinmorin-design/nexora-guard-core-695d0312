@@ -501,6 +501,8 @@ session owner via the Supabase connector) and the Worker is not deployed, so eve
 
 ## 2026-12-23 — Tool calling
 
-- IMPLEMENTED: apps can use OpenAI-style tools through `/v1/chat/completions` with OpenAI,
+- Apps can use OpenAI-style tools through `/v1/chat/completions` with OpenAI,
   Anthropic and Google models. NEXORA inspects definitions, arguments and results and never runs
-  the function. NOT_VERIFIED live. Details: `openai_tool_calling` in `docs/verification-ledger.yaml`.
+  the function. RUNTIME_VERIFIED on Google; NOT_VERIFIED live on OpenAI and Anthropic. Details: `openai_tool_calling` in `docs/verification-ledger.yaml`.
+- IMPLEMENTED: an organization's registered sensitive values are now removed from stored intent
+  summaries. NOT_VERIFIED live. Details: `intent_summary_registered_values`.
