@@ -1,5 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { inspect, redact } from "./dlp";
+import { inspectWithFingerprints } from "./dlp-fingerprints";
+import { loadFingerprintSet } from "./fingerprints.server";
 import {
   computeGovernanceEventHash,
   hashGovernanceContext,
@@ -105,13 +107,21 @@ export async function resolveIntent(input: {
     };
   }
 
-  const recent = await checked<any[]>(
-    admin
-      .from("intents")
-      .select("id,status,objective_summary,created_by_actor_id,application_id,lineage_context")
-      .eq("org_id", input.orgId)
-      .order("created_at", { ascending: false })
-      .limit(100),
+  const [recent, registered] = await Promise.all([
+    checked<any[]>(
+      admin
+        .from("intents")
+        .select("id,status,objective_summary,created_by_actor_id,application_id,lineage_context")
+        .eq("org_id", input.orgId)
+        .order("created_at", { ascending: false })
+        .limit(100),
+    ),
+    loadFingerprintSet(admin, input.orgId),
+  ]);
+  // The summary is stored even when the request is then blocked, so the tenant's registered
+  // values are removed from it as well as the patterns normalizeObjective handles.
+  const summary = normalizeObjective(
+    redact(input.objective, await inspectWithFingerprints(input.objective, registered)),
   );
 
   let best: any = null;
@@ -119,7 +129,7 @@ export async function resolveIntent(input: {
   let bestEvidence: Record<string, unknown> = {};
   for (const candidate of recent ?? []) {
     if (typeof candidate.objective_summary !== "string") continue;
-    const lexical = lexicalSimilarity(normalized, candidate.objective_summary);
+    const lexical = lexicalSimilarity(summary, candidate.objective_summary);
     const candidateContext = (candidate.lineage_context ?? {}) as Record<string, unknown>;
     const sameActor = Boolean(input.actorId && candidate.created_by_actor_id === input.actorId);
     const sameApplication = Boolean(
@@ -190,7 +200,7 @@ export async function resolveIntent(input: {
         created_by_actor_id: input.actorId,
         application_id: input.applicationId,
         objective_fingerprint: fingerprint,
-        objective_summary: normalized.slice(0, 500),
+        objective_summary: summary.slice(0, 500),
         lineage_context: {
           sessionLineage: input.context?.sessionLineage ?? null,
           requestedAction: input.context?.requestedAction ?? null,
