@@ -140,8 +140,22 @@ function fakeDb(tables) {
         if (args.p_findings.length) (tables.security_findings ??= []).push(...args.p_findings);
         const approvalId = args.p_approval ? crypto.randomUUID() : null;
         if (approvalId)
-          (tables.approvals ??= []).push({ id: approvalId, request_id: id, ...args.p_approval });
+          (tables.approvals ??= []).push({
+            id: approvalId,
+            org_id: args.p_org,
+            request_id: id,
+            status: "pending",
+            ...args.p_approval,
+          });
         return { data: { request_id: id, approval_id: approvalId } };
+      }
+      if (fn === "nexora_decide_approval") {
+        // Mirrors the SQL function's separation of duties.
+        const a = (tables.approvals ?? []).find((x) => x.id === args.p_id);
+        if (!a || a.status !== "pending" || a.requester_id === args.p_actor)
+          return { data: null, error: { message: "Approval not permitted" } };
+        a.status = args.p_decision;
+        return { data: { ...a }, error: null };
       }
       if (fn === "nexora_agent_usage") return { data: [], error: null };
       return { data: null, error: { message: "unexpected rpc " + fn } };
@@ -976,6 +990,7 @@ test("DENY tools: approval holds the request; the stored payload stays a tool co
 });
 
 const { executeProviderRequest } = await import("../src/lib/ai-gateway.server.ts");
+const { decideAndExecute } = await import("../src/lib/nexora/gateway.server.ts");
 const { reviewText } = await import("../src/lib/nexora/tool-chat.ts");
 const { fingerprintValue } = await import("../src/lib/nexora/dlp-fingerprints.ts");
 const TOOL_CHAT = JSON.stringify({
@@ -1010,6 +1025,35 @@ async function callProvider(model, prompt, response) {
   }
 }
 const ROME = [{ id: "c", name: "get_weather", arguments: { city: "Rome" } }];
+
+test("tools: an approved tool conversation runs once, structured; the requester cannot approve it", async () => {
+  await withEnv({}, async ({ db, fetchCalls }) => {
+    db.tables.policies.unshift(
+      policy("p-approve", 1, "REQUIRE_APPROVAL", [
+        { field: "detection_category", op: "equals", value: "email" },
+      ]),
+    );
+    const { res } = await postChat({ body: toolTurn("Sunny, mail bob@example.com") });
+    assert.equal(res.status, 202);
+    const { id } = db.tables.approvals[0];
+    await assert.rejects(decideAndExecute({ userId: OWNER }, ORG, id, "approved"));
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(reserved(db), false);
+
+    const approver = { userId: "00000000-0000-4000-8000-00000000bb09" };
+    const { outcome } = await decideAndExecute(approver, ORG, id, "approved");
+    assert.equal(outcome.status, "completed", outcome.reason);
+    assert.equal(fetchCalls.length, 1);
+    const sent = JSON.parse(fetchCalls[0].init.body);
+    assert.deepEqual(sent.contents[2].parts[0].functionResponse, {
+      name: "get_weather",
+      response: { result: "Sunny, mail [REDACTED:EMAIL]" },
+    });
+    assert.equal(db.tables.approvals[0].execution_result, "completed");
+    await assert.rejects(decideAndExecute(approver, ORG, id, "approved"));
+    assert.equal(fetchCalls.length, 1, "an approval is used once");
+  });
+});
 
 test("DENY tools: a registered value the redactor cannot rewrite is dropped, not passed on", async () => {
   const value = "Project Nightingale 7731";
