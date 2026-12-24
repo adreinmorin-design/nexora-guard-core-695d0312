@@ -291,6 +291,60 @@ try {
     toolBlocked.status === 403 && toolBlocked.code === "BLOCK",
   );
 
+  // Streamed tool call: arguments arrive as chunks the SDK joins.
+  const toolStream = await client.chat.completions
+    .stream({ model, messages: [question], tools, tool_choice: "required" })
+    .finalChatCompletion();
+  const streamedCall = toolStream.choices?.[0]?.message?.tool_calls?.[0]?.function;
+  let city = null;
+  try {
+    city = JSON.parse(streamedCall?.arguments ?? "").city ?? null;
+  } catch {
+    city = null;
+  }
+  const ts = {
+    requestId: toolStream.nexora?.request_id ?? null,
+    finish: toolStream.choices?.[0]?.finish_reason ?? null,
+    function: streamedCall?.name ?? null,
+    hasCity: Boolean(city),
+  };
+  evidence.toolStreamed = ts;
+  step(
+    "streamed tool call returned to the app",
+    ts,
+    ts.finish === "tool_calls" && ts.function === "get_weather" && ts.hasCity,
+  );
+
+  // Two calls answered in one turn.
+  const cityCall = (id, name) => ({
+    id,
+    type: "function",
+    function: { name: "get_weather", arguments: JSON.stringify({ city: name }) },
+  });
+  const parallel = await client.chat.completions.create({
+    model,
+    messages: [
+      { role: "user", content: "Weather in Paris and Rome? Reply in one sentence." },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [cityCall("c1", "Paris"), cityCall("c2", "Rome")],
+      },
+      { role: "tool", tool_call_id: "c1", content: "Sunny, 21 degrees" },
+      { role: "tool", tool_call_id: "c2", content: "Rain, 14 degrees" },
+    ],
+    tools,
+  });
+  const p = {
+    requestId: parallel.nexora?.request_id ?? null,
+    finish: parallel.choices?.[0]?.finish_reason ?? null,
+    usesBoth:
+      /21/.test(parallel.choices?.[0]?.message?.content ?? "") &&
+      /14/.test(parallel.choices?.[0]?.message?.content ?? ""),
+  };
+  evidence.toolParallel = p;
+  step("two tool results answered together", p, p.finish === "stop" && p.usesBoth);
+
   const replay = await refused(() => ask("Reply with the single word: ok", key));
   step("idempotency replay refused", replay, replay.status === 403);
 

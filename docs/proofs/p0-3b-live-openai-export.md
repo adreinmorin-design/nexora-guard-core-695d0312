@@ -7,7 +7,7 @@ records, including the requests that SDK call just made.
 ## Run
 
 Actions → **Live OpenAI and Export Proof** → Run workflow. It needs `E2E_EMAIL`, `E2E_PASSWORD`
-and `NEXORA_HOST` (the same as P0.2). It makes one small provider call on the E2E trial. Both
+and `NEXORA_HOST` (the same as P0.2). It makes a few small provider calls on the E2E trial. Both
 agents it creates are disconnected at the end.
 
 Locally (with `playwright` and `openai` installed): `NEXORA_BASE_URL=https://<host> E2E_EMAIL=…
@@ -15,18 +15,21 @@ E2E_PASSWORD=… node scripts/live-openai-export-proof.mjs --out live-openai-exp
 
 ## Expected evidence (`live-openai-export-proof.json`)
 
-| Step                                             | Pass condition                                                                                                                                |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| credentials issued                               | one `model:invoke` agent, one `audit:export` agent, device flow with console consent                                                          |
-| models listed                                    | `client.models.list()` includes the proof model                                                                                               |
-| chat completion allowed with usage               | `nexora.decision` ALLOW/LOG, `status=completed`, content present, ids present, `prompt_tokens > 0`                                            |
-| restricted data blocked (403 policy_violation)   | SDK raises 403, `type=policy_violation`, `code=BLOCK`, `x-nexora-request-id` present                                                          |
-| idempotency replay refused                       | 403                                                                                                                                           |
-| requests export: one tenant, allowed and blocked | 200 NDJSON, one `org_id`, row count header matches; allowed row has tokens and a provider id; blocked row BLOCK, 0 tokens, $0, no provider id |
-| governance export contains the allowed execution | 200, the allowed `execution_id` has events, one `org_id`                                                                                      |
-| export without audit:export refused              | 403 `permission_denied`                                                                                                                       |
-| unknown export parameter refused                 | 400 (an `org_id` parameter cannot choose a tenant)                                                                                            |
-| revoked credentials refused                      | 401/403 for both after disconnect                                                                                                             |
+| Step                                              | Pass condition                                                                                                                                |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| credentials issued                                | one `model:invoke` agent, one `audit:export` agent, device flow with console consent                                                          |
+| models listed                                     | `client.models.list()` includes the proof model                                                                                               |
+| chat completion allowed with usage                | `nexora.decision` ALLOW/LOG, `status=completed`, content present, ids present, `prompt_tokens > 0`                                            |
+| restricted data blocked (403 policy_violation)    | SDK raises 403, `type=policy_violation`, `code=BLOCK`, `x-nexora-request-id` present                                                          |
+| tool call returned to the app, plain and streamed | `finish_reason=tool_calls`, function `get_weather`                                                                                            |
+| tool results answered, one and two in a turn      | `finish_reason=stop`, content present                                                                                                         |
+| card number in a tool result blocked              | 403 `BLOCK`                                                                                                                                   |
+| idempotency replay refused                        | 403                                                                                                                                           |
+| requests export: one tenant, allowed and blocked  | 200 NDJSON, one `org_id`, row count header matches; allowed row has tokens and a provider id; blocked row BLOCK, 0 tokens, $0, no provider id |
+| governance export contains the allowed execution  | 200, the allowed `execution_id` has events, one `org_id`                                                                                      |
+| export without audit:export refused               | 403 `permission_denied`                                                                                                                       |
+| unknown export parameter refused                  | 400 (an `org_id` parameter cannot choose a tenant)                                                                                            |
+| revoked credentials refused                       | 401/403 for both after disconnect                                                                                                             |
 
 ## SQL readback (read-only)
 
