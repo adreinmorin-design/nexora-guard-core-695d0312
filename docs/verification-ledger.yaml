@@ -877,11 +877,13 @@ verification_session_2026_11_25:
   openai_tool_calling:
     status: DEPLOYED
     verification_status: RUNTIME_VERIFIED
-    verified_scope: the configured Google model only; non-streaming call, result and blocked result
+    verified_scope: the configured Google model only; call (plain and streamed), one and two results, and a blocked result
     scope: "tools, tool_choice, assistant tool_calls and tool messages on /v1/chat/completions for OpenAI, Anthropic and Google models. The conversation passes the one governed pipeline as canonical JSON, inspected and redacted value by value. The function request is returned to the app; NEXORA never runs it."
     evidence: "tests/openai-compat.test.mjs 'tools:' (round trip plain and streamed; card number in a definition, argument or result, and an injection split over lines in a result: 403, 0 reservations, 0 provider calls; REDACT inside the structure; restricted model arguments withheld; approval hold; three vendor mappings; a conversation broken by redaction is refused before any call). Mutations: inspecting the raw JSON as text, or skipping inspection, fails these tests. Manual check 2026-12-23: the real OpenAI JS SDK runTools loop completed against the route with a faked provider."
     live_result: "2026-12-24, deploy run 51471418613 (merge 94ef9bd), OpenAI/export proof 51471545172 with the real SDK: request 1375b73e returned a get_weather call (finish tool_calls), request b1c69960 answered the tool result, request 9debd42b with a card number in a tool result refused as 403 BLOCK. SQL readback: one audit event each, holds settled for the two completed requests, no hold for the blocked one, and no card number in requests, intents, findings or audit events of that run. Agent 51471545823 and MCP 51471545806 proofs passed with it."
-    not_verified: "Live OpenAI and Anthropic tool calls (no key for those vendors). Streamed tool calls, parallel calls, redaction inside a tool conversation and withheld answers are test-only. Executing an approved tool conversation is not tested end to end."
+    live_result_2: "2026-12-24, OpenAI/export proof 51492151355 (host at f41ee9f, deploy run 51477805978): streamed tool call 5aa61313 joined by the SDK (finish tool_calls), and request 0d6bc820 answered two tool results in one turn. SQL readback: both completed, provider response linked, one audit event each, holds settled."
+    approval_evidence: "tests/openai-compat.test.mjs 'an approved tool conversation runs once, structured; the requester cannot approve it' (fails when the structured marker is not passed to the approved run). As documented in docs/gateway-hardening.md, an approval policy that also matches the response, such as one on the model, still withholds the answer after the approved run."
+    not_verified: "Live OpenAI and Anthropic tool calls (no key for those vendors). Live approved tool conversation (needs a second person: a requester cannot approve their own request). Redaction inside a tool conversation and withheld answers are test-only."
   intent_summary_registered_values:
     status: IMPLEMENTED
     verification_status: NOT_VERIFIED
