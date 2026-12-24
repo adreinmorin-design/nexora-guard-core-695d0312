@@ -490,6 +490,7 @@ export async function decideAndExecute(
           approvalId: id,
           approvalScope: scope,
           allowQuarantinedIntent: true,
+          structured: payload.structured === true,
         })
       : await runConsoleRequest(
           { supabase: admin, userId: approval.requester_id },

@@ -74,10 +74,11 @@ export async function executeForOrg(
   orgId: string,
   modelKey: string,
   prompt: string,
+  structured = false,
 ): Promise<ProviderResult> {
   const vendor = modelKeyVendor(modelKey);
   const source = await credentialSource(orgId, vendor);
-  if (source === "platform") return executeProviderRequest(modelKey, prompt);
+  if (source === "platform") return executeProviderRequest(modelKey, prompt, undefined, structured);
   if (source !== "org")
     throw ProviderError.beforeDispatch(503, "No provider credential is available.");
   let key: string;
@@ -94,5 +95,5 @@ export async function executeForOrg(
   } catch {
     throw ProviderError.beforeDispatch(503, "Provider credential is unavailable.");
   }
-  return executeProviderRequest(modelKey, prompt, key);
+  return executeProviderRequest(modelKey, prompt, key, structured);
 }

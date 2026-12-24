@@ -99,12 +99,14 @@ curl https://nexora-guard.adreinmorin.workers.dev/v1/models \
 | Field                                                        | Handling                                                                                                                    |
 | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
 | `model`                                                      | Required NEXORA model key (1-200 characters).                                                                               |
-| `messages`                                                   | Required, 1-256 items. Roles `system`, `developer`, `user`, `assistant`.                                                    |
+| `messages`                                                   | Required, 1-256 items. Roles `system`, `developer`, `user`, `assistant`, `tool`.                                            |
 | `messages[].content`                                         | A string, or an array of `{type:"text", text}` parts. Other parts are 400.                                                  |
 | `stream`                                                     | `true` returns the finished, inspected answer as stream chunks (see Streaming). `stream_options.include_usage` is honoured. |
 | `max_tokens`, `max_completion_tokens`, `temperature`, `user` | Accepted and validated, but not forwarded: NEXORA controls generation (1,024 output-token cap).                             |
 | `n`                                                          | Only `1`.                                                                                                                   |
-| `tools`, `functions`, `tool_choice`, `function_call`         | Rejected with 400.                                                                                                          |
+| `tools`, `tool_choice`, `tool_calls`, role `tool`            | Supported for OpenAI, Anthropic and Google models (see Tool calling). Other vendors: 400 `tools_unsupported`.               |
+| `parallel_tool_calls`                                        | `false` is rejected with 400 `unsupported_parameter`.                                                                       |
+| `functions`, `function_call`                                 | Rejected with 400; use `tools`.                                                                                             |
 | `response_format`, `logprobs`, `top_logprobs`                | Rejected with 400 `unsupported_parameter` (not silently ignored).                                                           |
 
 The body is limited to 32 KiB (413 beyond that), the same limit as
@@ -168,6 +170,19 @@ Blocked and failed requests return the same status and JSON error as without str
 held for approval returns 202 with a single error event, so SDKs raise an error instead of showing
 an empty answer.
 
+## Tool calling
+
+The model can ask your app to run a function. NEXORA returns that request to your app and **never
+runs the function itself**; your app runs it and sends the result back in a `tool` message. (Tools
+that NEXORA governs and runs are the separate MCP path.)
+
+- Function definitions, arguments, results and the model's own arguments are inspected value by
+  value under the same policies as text. A REDACT policy rewrites values inside the structure.
+- The whole conversation, definitions included, counts towards the 20,000 character limit.
+- `strict` is forwarded to OpenAI only; Google and Anthropic do not receive it.
+- A tool call cut off at the output limit returns 502 `provider_error`, not a partial call.
+- If redaction leaves a tool call unusable, the response is withheld with 403.
+
 ## Status codes
 
 Errors use the OpenAI shape `{"error":{"message","type","code","param"}}`.
@@ -208,8 +223,7 @@ rejected at admission instead of dispatching twice.
 ## Limitations
 
 - Streaming does not make the first words arrive sooner (see Streaming).
-- Text only: no images, audio, files, tool or function calling, JSON mode or
-  multiple choices.
+- Text and tool calls only: no images, audio, files, JSON mode or multiple choices.
 - Generation parameters (`temperature`, `max_tokens`, `top_p`, ...) are not
   forwarded; output is capped at 1,024 tokens.
 - Only Chat Completions and model listing; no Responses, Embeddings or legacy

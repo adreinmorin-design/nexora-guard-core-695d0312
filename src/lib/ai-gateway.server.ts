@@ -11,6 +11,14 @@ import { validateProviderIdentifier } from "./nexora/provider-evidence";
 
 import { MAX_OUTPUT_TOKENS, MAX_PROMPT_CHARS } from "./nexora/limits";
 import { canonicalVendor, modelKeyVendor } from "./nexora/vendors";
+import {
+  anthropicToolBody,
+  googleToolBody,
+  openAiToolBody,
+  parseToolCalls,
+  toolChat,
+  type ToolChat,
+} from "./nexora/tool-chat";
 
 export type ProviderResult = {
   text: string;
@@ -297,10 +305,35 @@ function validatePrompt(prompt: string) {
     throw ProviderError.beforeDispatch(413, "Prompt exceeds the gateway input limit.");
 }
 
+/** The outbound tool conversation, revalidated because redaction may have rewritten it. */
+function parseToolChat(prompt: string): ToolChat {
+  try {
+    return toolChat.parse(JSON.parse(prompt));
+  } catch {
+    throw ProviderError.beforeDispatch(400, "Tool conversation is invalid.");
+  }
+}
+
+/** A tool conversation's answer is the JSON of tool-chat.ts `toolAnswer`; otherwise plain text. */
+function answerText(json: any, chat: ToolChat | undefined, providerRequestId: string | null) {
+  const content = parseResponseText(json);
+  if (!chat) return content;
+  try {
+    return JSON.stringify({ content, tool_calls: parseToolCalls(json) });
+  } catch {
+    throw new ProviderError(
+      502,
+      "Provider returned an invalid or cut-off tool call.",
+      providerRequestId,
+    );
+  }
+}
+
 async function runOpenAI(
   model: string,
   prompt: string,
   keyOverride?: string,
+  chat?: ToolChat,
 ): Promise<ProviderResult> {
   const key = keyOverride ?? providerKey("openai");
   if (!key) throw ProviderError.beforeDispatch(503, "OpenAI provider is NOT_CONFIGURED.");
@@ -318,8 +351,9 @@ async function runOpenAI(
       },
       body: JSON.stringify({
         model: toUpstreamModel(model),
-        instructions: SYSTEM_PROMPT,
-        input: prompt,
+        ...(chat
+          ? openAiToolBody(chat, SYSTEM_PROMPT)
+          : { instructions: SYSTEM_PROMPT, input: prompt }),
         stream: false,
         max_output_tokens: MAX_OUTPUT_TOKENS,
         store: false,
@@ -329,7 +363,7 @@ async function runOpenAI(
   );
   const usage = parseUsage(json);
   return {
-    text: parseResponseText(json),
+    text: answerText(json, chat, providerRequestId),
     ...usage,
     latencyMs,
     providerRequestId,
@@ -341,6 +375,7 @@ async function runAnthropic(
   model: string,
   prompt: string,
   keyOverride?: string,
+  chat?: ToolChat,
 ): Promise<ProviderResult> {
   const key = keyOverride ?? providerKey("anthropic");
   if (!key) throw ProviderError.beforeDispatch(503, "Anthropic provider is NOT_CONFIGURED.");
@@ -357,8 +392,9 @@ async function runAnthropic(
       },
       body: JSON.stringify({
         model: toUpstreamModel(model),
-        system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: prompt }],
+        ...(chat
+          ? anthropicToolBody(chat, SYSTEM_PROMPT)
+          : { system: SYSTEM_PROMPT, messages: [{ role: "user", content: prompt }] }),
         max_tokens: MAX_OUTPUT_TOKENS,
       }),
     },
@@ -366,7 +402,7 @@ async function runAnthropic(
   );
   const usage = parseUsage(json);
   return {
-    text: parseResponseText(json),
+    text: answerText(json, chat, providerRequestId),
     ...usage,
     latencyMs,
     providerRequestId,
@@ -378,6 +414,7 @@ async function runGoogle(
   model: string,
   prompt: string,
   keyOverride?: string,
+  chat?: ToolChat,
 ): Promise<ProviderResult> {
   const key = keyOverride ?? providerKey("google");
   if (!key) throw ProviderError.beforeDispatch(503, "Google provider is NOT_CONFIGURED.");
@@ -392,7 +429,9 @@ async function runGoogle(
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: `${SYSTEM_PROMPT}\n\n${prompt}` }] }],
+        ...(chat
+          ? googleToolBody(chat, SYSTEM_PROMPT)
+          : { contents: [{ role: "user", parts: [{ text: `${SYSTEM_PROMPT}\n\n${prompt}` }] }] }),
         generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS },
       }),
     },
@@ -400,7 +439,7 @@ async function runGoogle(
   );
   const usage = parseUsage(json);
   return {
-    text: parseResponseText(json),
+    text: answerText(json, chat, providerRequestId),
     ...usage,
     latencyMs,
     providerRequestId,
@@ -458,10 +497,14 @@ export async function executeProviderRequest(
   modelKey: string,
   prompt: string,
   keyOverride?: string,
+  structured = false,
 ): Promise<ProviderResult> {
   const vendor = modelKeyVendor(modelKey);
-  if (vendor === "openai") return runOpenAI(modelKey, prompt, keyOverride);
-  if (vendor === "anthropic") return runAnthropic(modelKey, prompt, keyOverride);
-  if (vendor === "google" || vendor === "gemini") return runGoogle(modelKey, prompt, keyOverride);
+  const chat = structured ? parseToolChat(prompt) : undefined;
+  if (vendor === "openai") return runOpenAI(modelKey, prompt, keyOverride, chat);
+  if (vendor === "anthropic") return runAnthropic(modelKey, prompt, keyOverride, chat);
+  if (vendor === "google" || vendor === "gemini")
+    return runGoogle(modelKey, prompt, keyOverride, chat);
+  if (chat) throw ProviderError.beforeDispatch(400, "This provider does not support tool calls.");
   return runOpenAiCompatible(vendor, modelKey, prompt);
 }

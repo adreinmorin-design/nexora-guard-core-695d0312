@@ -132,6 +132,7 @@ export async function executeAgentModel(
     approvalId?: string;
     approvalScope?: Record<string, unknown>;
     allowQuarantinedIntent?: boolean;
+    structured?: boolean;
   },
 ) {
   const agent = await activeAgent(orgId, agentId);
@@ -341,7 +342,9 @@ export async function executeAgentModel(
         await recordDecision(event);
       },
       trace: tracer.trace,
-      execute: (modelKey, prompt) => executeForOrg(orgId, modelKey, prompt),
+      structured: options?.structured === true,
+      execute: (modelKey, prompt) =>
+        executeForOrg(orgId, modelKey, prompt, options?.structured === true),
     });
 
     const governanceOutcome = legacyActionToPolicyOutcome(outcome.decision);
@@ -382,6 +385,7 @@ export async function runAgentOperation(
   orgId: string,
   agentId: string,
   input: import("./agent-input").AgentTaskInput,
+  options?: { structured?: boolean },
 ) {
   // executeAgentModel and executeTool make this same check first; repeating it wastes the
   // call budget.
@@ -389,6 +393,7 @@ export async function runAgentOperation(
   await requireAiExecutionAllowed(orgId, "agent");
   if (input.kind === "model")
     return executeAgentModel(orgId, agentId, input, undefined, {
+      ...options,
       ...(input.intentId ? { intentId: input.intentId } : {}),
       ...(input.objective ? { objective: input.objective } : {}),
     });

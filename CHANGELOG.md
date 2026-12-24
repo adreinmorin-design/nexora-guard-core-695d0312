@@ -13,6 +13,9 @@ those headlines as highlights, in the order Added, Security, Changed, Fixed. End
 
 ### Added
 
+- **Tool calling.** Apps can use OpenAI-style tools through NEXORA with OpenAI, Anthropic and Google
+  models. Function definitions, arguments and results are all inspected; your app still runs the
+  function, never NEXORA.
 - **Apps that stream now work.** `stream: true` is accepted on the OpenAI-compatible endpoint. The
   full answer is still inspected before any of it is sent, so first words do not arrive sooner.
 - **Signed audit checkpoints.** Every hour NEXORA signs the head of each organization's audit chain
