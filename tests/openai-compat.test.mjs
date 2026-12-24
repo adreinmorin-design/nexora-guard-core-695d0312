@@ -470,6 +470,38 @@ for (const [label, request, code, status = 400] of [
     "tools_unsupported",
   ],
   [
+    "a forced tool choice without tools",
+    { body: chatBody(undefined, { tool_choice: "required" }) },
+    "invalid_tools",
+  ],
+  [
+    "a named tool choice that was not supplied",
+    {
+      body: chatBody(undefined, {
+        tools: [{ type: "function", function: { name: "f" } }],
+        tool_choice: { type: "function", function: { name: "g" } },
+      }),
+    },
+    "invalid_tools",
+  ],
+  [
+    "a tool schema nested too deeply to inspect",
+    {
+      body: chatBody(undefined, {
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "f",
+              parameters: JSON.parse('{"a":'.repeat(40) + "1" + "}".repeat(40)),
+            },
+          },
+        ],
+      }),
+    },
+    "invalid_tools",
+  ],
+  [
     "invalid function name",
     { body: chatBody(undefined, { tools: [{ type: "function", function: { name: "a b" } }] }) },
     "invalid_tools",
@@ -956,6 +988,8 @@ test("tools: OpenAI mapping", async () => {
   const cut = await callProvider("openai/gpt-4.1", TOOL_CHAT, call('{"city":"Ro'));
   assert.equal(cut.error.status, 502);
   assert.equal(cut.error.dispatched, true);
+  const deep = '{"a":'.repeat(40) + "1" + "}".repeat(40);
+  assert.equal((await callProvider("openai/gpt-4.1", TOOL_CHAT, call(deep))).error.status, 502);
 });
 
 test("tools: Anthropic mapping puts parallel results in one turn", async () => {

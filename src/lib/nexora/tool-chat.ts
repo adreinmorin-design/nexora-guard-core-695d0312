@@ -282,5 +282,6 @@ export function parseToolCalls(json: any): ToolAnswer["tool_calls"] {
         arguments: p.functionCall.args ?? {},
       })),
   ];
+  toolTexts(calls); // Throws when nested too deeply to inspect.
   return z.array(toolCall).parse(calls);
 }

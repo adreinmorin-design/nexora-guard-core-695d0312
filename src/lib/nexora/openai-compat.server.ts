@@ -18,7 +18,7 @@ import {
 } from "./agents.server";
 import type { GatewayOutcome } from "./pipeline";
 import { toolAnswer, toolChat, type ToolAnswer } from "./tool-chat";
-import { canonicalJson } from "./tool-policy";
+import { canonicalJson, toolTexts } from "./tool-policy";
 import { modelKeyVendor } from "./vendors";
 
 const MAX_PROMPT_CHARS = 20000;
@@ -127,29 +127,37 @@ const usesTools = (body: ChatBody) =>
  */
 export function toolConversation(body: ChatBody): string {
   const choice = body.tool_choice ?? "auto";
-  return canonicalJson(
-    toolChat.parse({
-      messages: body.messages.map((m) => {
-        const content = (m.name ? `[name=${m.name}]\n` : "") + messageText(m.content);
-        if (m.role === "tool") return { role: m.role, tool_call_id: m.tool_call_id, content };
-        if (m.role !== "assistant")
-          return { role: m.role === "developer" ? "system" : m.role, content };
-        const tool_calls = (m.tool_calls ?? []).map((c) => ({
-          id: c.id,
-          name: c.function.name,
-          arguments: JSON.parse(c.function.arguments || "{}"),
-        }));
-        return { role: m.role, content, tool_calls };
-      }),
-      tools: (body.tools ?? []).map(({ function: f }) => ({
-        name: f.name,
-        description: f.description ?? "",
-        parameters: f.parameters ?? { type: "object", properties: {} },
-        strict: f.strict === true,
-      })),
-      tool_choice: typeof choice === "string" ? choice : { name: choice.function.name },
+  const names = (body.tools ?? []).map((t) => t.function.name);
+  // A forced choice that cannot be honoured is refused, never silently dropped.
+  if (
+    typeof choice === "string"
+      ? choice === "required" && !names.length
+      : !names.includes(choice.function.name)
+  )
+    throw new Error("tool_choice names no supplied tool");
+  const chat = toolChat.parse({
+    messages: body.messages.map((m) => {
+      const content = (m.name ? `[name=${m.name}]\n` : "") + messageText(m.content);
+      if (m.role === "tool") return { role: m.role, tool_call_id: m.tool_call_id, content };
+      if (m.role !== "assistant")
+        return { role: m.role === "developer" ? "system" : m.role, content };
+      const tool_calls = (m.tool_calls ?? []).map((c) => ({
+        id: c.id,
+        name: c.function.name,
+        arguments: JSON.parse(c.function.arguments || "{}"),
+      }));
+      return { role: m.role, content, tool_calls };
     }),
-  );
+    tools: (body.tools ?? []).map(({ function: f }) => ({
+      name: f.name,
+      description: f.description ?? "",
+      parameters: f.parameters ?? { type: "object", properties: {} },
+      strict: f.strict === true,
+    })),
+    tool_choice: typeof choice === "string" ? choice : { name: choice.function.name },
+  });
+  toolTexts(chat); // Throws when nested too deeply to inspect.
+  return canonicalJson(chat);
 }
 
 type ErrorBody = { message: string; type: string; code: string | null };
@@ -409,7 +417,7 @@ export async function handleChatCompletions(request: Request): Promise<Response>
     prompt = structured ? toolConversation(body) : flattenMessages(body.messages);
   } catch {
     return invalid(
-      "Invalid tool conversation: check function names, call ids and that arguments are a JSON object.",
+      "Invalid tool conversation: check function names, call ids, tool_choice, nesting depth and that arguments are a JSON object.",
       "invalid_tools",
     );
   }
